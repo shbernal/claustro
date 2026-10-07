@@ -67,7 +67,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let machine = Machine::default();
     let now = Timestamp::now();
     match cli.command {
-        None => Ok(()),
+        None => claustro::tui::run(&cli.data_dir),
         Some(Command::List { json }) => {
             let sessions = live::load(&machine)?;
             if json {

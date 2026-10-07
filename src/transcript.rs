@@ -3,6 +3,8 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -53,6 +55,32 @@ pub fn read(path: &Path) -> Transcript {
         }
     }
     transcript
+}
+
+/// Summaries keyed by path, reused while the file's size and mtime are unchanged.
+#[derive(Debug, Default)]
+pub struct Cache {
+    entries: Mutex<std::collections::HashMap<PathBuf, (u64, SystemTime, Transcript)>>,
+}
+
+impl Cache {
+    pub fn read(&self, path: &Path) -> Transcript {
+        let stamp = std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((len, modified)) = stamp
+            && let Some((cached_len, cached_modified, transcript)) = entries.get(path)
+            && (*cached_len, *cached_modified) == (len, modified)
+        {
+            return transcript.clone();
+        }
+        let transcript = read(path);
+        if let Some((len, modified)) = stamp {
+            entries.insert(path.to_owned(), (len, modified, transcript.clone()));
+        }
+        transcript
+    }
 }
 
 #[derive(Deserialize)]

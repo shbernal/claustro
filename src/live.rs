@@ -128,6 +128,7 @@ pub trait Source {
 pub struct Machine {
     pub claude_home: PathBuf,
     pub proc: PathBuf,
+    pub transcripts: std::sync::Arc<transcript::Cache>,
 }
 
 impl Default for Machine {
@@ -135,6 +136,7 @@ impl Default for Machine {
         Self {
             claude_home: claude_home(),
             proc: PathBuf::from("/proc"),
+            transcripts: Default::default(),
         }
     }
 }
@@ -180,7 +182,7 @@ impl Source for Machine {
 
     fn transcript(&self, session_id: &str) -> Option<Transcript> {
         transcript::find(&self.claude_home.join("projects"), session_id)
-            .map(|path| transcript::read(&path))
+            .map(|path| self.transcripts.read(&path))
     }
 }
 

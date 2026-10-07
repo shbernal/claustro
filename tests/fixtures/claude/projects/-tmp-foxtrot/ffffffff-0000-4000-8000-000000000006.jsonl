@@ -1,0 +1,4 @@
+{"type":"user","message":{"role":"user","content":"Which flag keeps the pane open?"},"isSidechain":false}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Set remain-on-exit on the window, then the pane stays after its command exits."}]},"isSidechain":false}
+{"type":"last-prompt","lastPrompt":"Which flag keeps the pane open?","sessionId":"ffffffff-0000-4000-8000-000000000006"}
+{"type":"ai-title","aiTitle":"Keeping tmux panes open","sessionId":"ffffffff-0000-4000-8000-000000000006"}

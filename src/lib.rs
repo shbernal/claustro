@@ -3,6 +3,7 @@
 pub mod live;
 pub mod saved;
 pub mod transcript;
+pub mod tui;
 
 use anyhow::{Context, bail};
 use jiff::Timestamp;
