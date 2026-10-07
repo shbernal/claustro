@@ -1,0 +1,11 @@
+{"type":"user","message":{"role":"user","content":"How do I parse a stat file?"},"isSidechain":false}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"An early answer."}]},"isSidechain":false}
+{"type":"ai-title","aiTitle":"Old title","sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}
+{"type":"user","message":{"role":"user","content":"And the ppid field?"},"isSidechain":false}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"}]},"isSidechain":false}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The ppid is the fourth field, after the command name in parentheses."}]},"isSidechain":false}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"A subagent reply."}]},"isSidechain":true}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{}}]},"isSidechain":false}
+{"type":"last-prompt","lastPrompt":"And the ppid field?","sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}
+{"type":"ai-title","aiTitle":"Parsing proc stat files","sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}
+{"type":"attachment","attachment":{}}
