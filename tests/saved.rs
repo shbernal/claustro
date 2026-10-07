@@ -1,0 +1,164 @@
+use std::path::PathBuf;
+
+use claustro::live::{Kind, LiveSession, Status};
+use claustro::saved::{self, Candidate, State, Store};
+use claustro::transcript::Transcript;
+use jiff::Timestamp;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("claustro-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ts(secs: i64) -> Timestamp {
+    Timestamp::from_second(secs).unwrap()
+}
+
+fn live(id: &str, name: &str) -> LiveSession {
+    LiveSession {
+        pid: 100,
+        session_id: id.to_owned(),
+        name: name.to_owned(),
+        cwd: PathBuf::from("/tmp/project"),
+        kind: Kind::Interactive,
+        status: Status::Idle,
+        started_at: ts(1_790_000_000),
+        active_at: ts(1_790_000_000),
+        version: None,
+        pane: None,
+        transcript: Some(Transcript {
+            title: Some("A title".to_owned()),
+            last_answer: Some("The answer.".to_owned()),
+            ..Transcript::default()
+        }),
+    }
+}
+
+#[test]
+fn round_trip_and_update() {
+    let dir = TempDir::new("round-trip");
+    let mut store = Store::load(&dir.0).unwrap();
+    assert!(store.entries.is_empty());
+    store.save(
+        &live("aaaa-1", "alpha"),
+        Some("check\nthis".to_owned()),
+        ts(10),
+    );
+    store.write().unwrap();
+
+    let mut store = Store::load(&dir.0).unwrap();
+    let entry = store.get("aaaa-1").unwrap();
+    assert_eq!(entry.note, "check\nthis");
+    assert_eq!(entry.title.as_deref(), Some("A title"));
+    assert_eq!(entry.saved_at, ts(10));
+
+    // Saving again updates the note but keeps the save time.
+    store.save(&live("aaaa-1", "alpha"), Some("done".to_owned()), ts(20));
+    store.save(&live("aaaa-1", "alpha"), None, ts(30));
+    assert_eq!(store.entries.len(), 1);
+    let entry = store.get("aaaa-1").unwrap();
+    assert_eq!(
+        (entry.note.as_str(), entry.saved_at, entry.updated_at),
+        ("done", ts(10), ts(30))
+    );
+
+    assert!(store.unsave("aaaa-1").is_some());
+    store.write().unwrap();
+    assert!(Store::load(&dir.0).unwrap().entries.is_empty());
+}
+
+#[test]
+fn write_is_atomic_and_leaves_no_temp_file() {
+    let dir = TempDir::new("atomic");
+    let mut store = Store::load(&dir.0).unwrap();
+    store.save(&live("aaaa-1", "alpha"), None, ts(10));
+    store.write().unwrap();
+    let files: Vec<String> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, ["saved.json"]);
+}
+
+#[test]
+fn unparsable_store_is_reported_not_overwritten() {
+    let dir = TempDir::new("broken");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(dir.0.join("saved.json"), "{ broken").unwrap();
+    let error = Store::load(&dir.0).unwrap_err();
+    assert!(format!("{error:#}").contains("does not parse"), "{error:#}");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("saved.json")).unwrap(),
+        "{ broken"
+    );
+}
+
+#[test]
+fn derived_states() {
+    let dir = TempDir::new("states");
+    let mut store = Store::load(&dir.0).unwrap();
+    store.save(&live("run-1", "running"), None, ts(30));
+    store.save(&live("park-1", "parked"), None, ts(20));
+    store.save(&live("gone-1", "gone"), None, ts(10));
+    let running = [live("run-1", "running")];
+    let views = saved::views(&store.entries, &running, |id| {
+        (id == "park-1").then(Transcript::default)
+    });
+    let states: Vec<(&str, State)> = views
+        .iter()
+        .map(|v| (v.entry.name.as_str(), v.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("running", State::Running),
+            ("parked", State::Parked),
+            ("gone", State::Gone)
+        ]
+    );
+    assert!(views[0].live.is_some());
+    assert_eq!(
+        views[0].transcript.as_ref().unwrap().last_answer.as_deref(),
+        Some("The answer.")
+    );
+}
+
+#[test]
+fn resolution() {
+    let c = |session_id, name, pid| Candidate {
+        session_id,
+        name,
+        pid,
+    };
+    let candidates = [
+        c("abc123", "web-1", Some(41)),
+        c("abd456", "web-1", Some(42)),
+        c("xyz789", "api", None),
+    ];
+    assert_eq!(saved::resolve("abd456", &candidates).unwrap(), 1);
+    assert_eq!(saved::resolve("42", &candidates).unwrap(), 1);
+    assert_eq!(saved::resolve("api", &candidates).unwrap(), 2);
+    assert_eq!(saved::resolve("abc", &candidates).unwrap(), 0);
+
+    let error = saved::resolve("web-1", &candidates)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("ambiguous") && error.contains("abc123") && error.contains("abd456"),
+        "{error}"
+    );
+    let error = saved::resolve("ab", &candidates).unwrap_err().to_string();
+    assert!(error.contains("ambiguous"), "{error}");
+    assert!(saved::resolve("nope", &candidates).is_err());
+}
