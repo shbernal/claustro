@@ -2,9 +2,9 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap};
 
-use super::app::{App, Tab};
+use super::app::{App, Overlay, Tab};
 use crate::age;
 use crate::live::{LiveSession, Status, tilde};
 use crate::saved::{SavedView, State};
@@ -32,6 +32,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_detail(frame, app, detail);
     draw_status(frame, app, status);
     draw_footer(frame, app, footer);
+    draw_overlay(frame, app);
 }
 
 fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
@@ -286,24 +287,52 @@ fn section<'a>(lines: &mut Vec<Line<'a>>, heading: &'a str, body: &'a str) {
 }
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
-    let message = app.live_error.as_deref().or(app.status.as_deref());
-    if let Some(message) = message {
-        frame.render_widget(Line::from(message.lines().next().unwrap_or("")).red(), area);
-    }
+    let line = match (&app.live_error, &app.notice) {
+        (Some(error), _) => Line::from(first_line(error).to_owned()).red(),
+        (None, Some(notice)) if notice.error => {
+            Line::from(first_line(&notice.text).to_owned()).red()
+        }
+        (None, Some(notice)) => Line::from(first_line(&notice.text).to_owned()).green(),
+        (None, None) => return,
+    };
+    frame.render_widget(line, area);
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let hints: &[(&str, &str)] = if app.filtering {
-        &[("type", "filter"), ("enter", "keep"), ("esc", "clear")]
-    } else {
-        &[
-            ("↑↓", "move"),
-            ("tab", "switch"),
+    let hints: &[(&str, &str)] = match (&app.overlay, app.filtering, app.tab) {
+        (Some(Overlay::Confirm { .. }), _, _) => &[("y", "yes"), ("n/esc", "no")],
+        (Some(Overlay::Note { .. }), _, _) => &[
+            ("enter", "save note"),
+            ("ctrl-e", "$EDITOR"),
+            ("esc", "cancel"),
+        ],
+        (None, true, _) => &[("type", "filter"), ("enter", "keep"), ("esc", "clear")],
+        (None, false, Tab::Live) => &[
+            ("enter", "jump"),
+            ("s", "save"),
+            ("n", "note"),
+            ("x", "kill"),
+            ("X", "kill+pane"),
+            ("K", "park"),
             ("/", "filter"),
-            ("pgup/pgdn", "scroll"),
+            ("tab", "saved"),
             ("r", "refresh"),
             ("q", "quit"),
-        ]
+        ],
+        (None, false, Tab::Saved) => &[
+            ("enter", "jump/resume"),
+            ("n", "note"),
+            ("u", "unsave"),
+            ("K", "park"),
+            ("/", "filter"),
+            ("tab", "live"),
+            ("r", "refresh"),
+            ("q", "quit"),
+        ],
     };
     let spans: Vec<Span> = hints
         .iter()
@@ -315,6 +344,40 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     frame.render_widget(Line::from(spans), area);
+}
+
+fn draw_overlay(frame: &mut Frame, app: &App) {
+    let Some(overlay) = &app.overlay else {
+        return;
+    };
+    let (title, text) = match overlay {
+        Overlay::Confirm { message, .. } => (" Confirm ", Text::from(message.as_str())),
+        Overlay::Note { text, .. } => (
+            " Note ",
+            Text::from(Line::from(vec![
+                Span::raw(text.as_str()),
+                Span::raw("▏").dark_gray(),
+            ])),
+        ),
+    };
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(72);
+    let inner_width = width.saturating_sub(2).max(1) as usize;
+    let lines = text.width().div_ceil(inner_width).max(1) as u16;
+    let height = (lines + 2).min(area.height);
+    let popup = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered().title(title).yellow()),
+        popup,
+    );
 }
 
 /// Pads or cuts `text` to exactly `width` characters.

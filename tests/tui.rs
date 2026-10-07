@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use claustro::live::Machine;
 use claustro::saved::{SavedEntry, Store};
-use claustro::tui::{self, App, Effect, Tab, draw};
+use claustro::tui::{self, Action, App, Effect, Overlay, Tab, draw};
 use common::Fixture;
 use jiff::Timestamp;
 use ratatui::Terminal;
@@ -55,6 +55,28 @@ fn app() -> App {
     let mut app = App::new(Ok(store()), Timestamp::from_second(NOW).unwrap());
     refresh(&mut app, &Fixture { tmux: true });
     app
+}
+
+/// An app whose store writes to a fresh temp dir.
+fn writable_app(name: &str) -> (App, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("claustro-tui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = store();
+    store.path = dir.join("saved.json");
+    let mut app = App::new(Ok(store), Timestamp::from_second(NOW).unwrap());
+    refresh(&mut app, &Fixture { tmux: true });
+    (app, dir)
+}
+
+fn on_disk(dir: &std::path::Path) -> Store {
+    Store::load(dir).unwrap()
+}
+
+fn confirm_message(app: &App) -> String {
+    match &app.overlay {
+        Some(Overlay::Confirm { message, .. }) => message.clone(),
+        other => panic!("expected a confirmation, got {other:?}"),
+    }
 }
 
 fn refresh(app: &mut App, source: &impl claustro::live::Source) {
@@ -230,6 +252,175 @@ fn quits_and_refreshes() {
     let mut app = app();
     assert_eq!(press(&mut app, KeyCode::Char('r')), Effect::Refresh);
     assert_eq!(press(&mut app, KeyCode::Char('q')), Effect::Quit);
+}
+
+#[test]
+fn enter_jumps_to_the_pane() {
+    let mut app = app();
+    select(&mut app, "alpha-01");
+    assert!(
+        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Jump(pane)) if pane.pane_id == "%1")
+    );
+    select(&mut app, "charlie-03");
+    assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
+    assert!(
+        app.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("not in a tmux pane")
+    );
+}
+
+#[test]
+fn saves_with_a_note() {
+    let (mut app, dir) = writable_app("save");
+    select(&mut app, "bravo-02");
+    press(&mut app, KeyCode::Char('s'));
+    assert!(matches!(app.overlay, Some(Overlay::Note { .. })));
+    assert!(
+        on_disk(&dir)
+            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .is_some()
+    );
+    for c in "read later".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    assert!(screen(&app, 120, 30).contains("read later▏"));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        on_disk(&dir)
+            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .unwrap()
+            .note,
+        "read later"
+    );
+
+    // `s` on a saved session shows it in the Saved tab.
+    select(&mut app, "alpha-01");
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.tab, Tab::Saved);
+    assert_eq!(
+        app.selected_id(),
+        Some("aaaaaaaa-0000-4000-8000-000000000001")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_multi_line_note_goes_to_the_editor() {
+    let mut app = app();
+    select(&mut app, "alpha-01");
+    assert!(
+        matches!(press(&mut app, KeyCode::Char('n')), Effect::Editor { text, .. } if text.contains("then close"))
+    );
+}
+
+#[test]
+fn kills_after_confirmation() {
+    let mut app = app();
+    select(&mut app, "alpha-01");
+    press(&mut app, KeyCode::Char('x'));
+    assert!(confirm_message(&app).contains("Its pane stays"));
+    assert!(screen(&app, 120, 30).contains("Confirm"));
+    assert_eq!(press(&mut app, KeyCode::Char('n')), Effect::None);
+    assert!(app.overlay.is_none());
+
+    press(&mut app, KeyCode::Char('X'));
+    assert!(confirm_message(&app).contains("close its pane work:1.1"));
+    assert_eq!(
+        press(&mut app, KeyCode::Char('y')),
+        Effect::Act(Action::KillWithPane {
+            pid: 100,
+            session_id: "aaaaaaaa-0000-4000-8000-000000000001".to_owned(),
+            pane_id: "%1".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn kill_with_pane_falls_back_when_the_pane_is_shared() {
+    let mut app = app();
+    select(&mut app, "echo-05");
+    press(&mut app, KeyCode::Char('X'));
+    assert!(confirm_message(&app).contains("runs other processes"));
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter),
+        Effect::Act(Action::Kill { pid: 500, .. })
+    ));
+}
+
+#[test]
+fn park_saves_then_kills() {
+    let (mut app, dir) = writable_app("park");
+    select(&mut app, "bravo-02");
+    press(&mut app, KeyCode::Char('K'));
+    assert!(confirm_message(&app).starts_with("Park. Save it"));
+    assert!(matches!(
+        press(&mut app, KeyCode::Char('y')),
+        Effect::Act(Action::Kill { pid: 200, .. })
+    ));
+    assert!(
+        on_disk(&dir)
+            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .is_some()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn enter_on_saved_resumes_or_explains() {
+    let (mut app, dir) = writable_app("resume");
+    press(&mut app, KeyCode::Tab);
+    select(&mut app, "golf-07");
+    assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
+    assert!(
+        app.notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("only be unsaved")
+    );
+
+    // /tmp/foxtrot does not exist: offer the home directory.
+    select(&mut app, "foxtrot-06");
+    press(&mut app, KeyCode::Enter);
+    assert!(confirm_message(&app).contains("no longer exists"));
+    let home = std::env::home_dir().unwrap();
+    assert!(
+        matches!(press(&mut app, KeyCode::Char('y')), Effect::Act(Action::Resume { cwd, .. }) if cwd == home)
+    );
+
+    select(&mut app, "alpha-01");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter),
+        Effect::Act(Action::Jump(_))
+    ));
+
+    press(&mut app, KeyCode::Char('u'));
+    assert!(confirm_message(&app).contains("Unsave alpha-01"));
+    press(&mut app, KeyCode::Char('y'));
+    assert!(
+        on_disk(&dir)
+            .get("aaaaaaaa-0000-4000-8000-000000000001")
+            .is_none()
+    );
+    assert_eq!(app.views.len(), 2);
+    assert!(app.selected_id().is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn resumes_in_an_existing_directory() {
+    let mut store = store();
+    store.entries[1].cwd = std::env::temp_dir();
+    let mut app = App::new(Ok(store), Timestamp::from_second(NOW).unwrap());
+    refresh(&mut app, &Fixture { tmux: true });
+    press(&mut app, KeyCode::Tab);
+    select(&mut app, "foxtrot-06");
+    assert!(
+        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Resume { name, .. }) if name == "foxtrot-06")
+    );
 }
 
 /// `cargo test --test tui -- --ignored --nocapture` prints the TUI over this machine.

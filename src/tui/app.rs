@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::live::{LiveSession, Status};
+use crate::actions::Outcome;
+use crate::live::{LiveSession, Pane, Status};
 use crate::saved::{self, SavedView, State, Store};
 use crate::transcript::Transcript;
 
@@ -37,12 +39,65 @@ pub enum Effect {
     None,
     Quit,
     Refresh,
+    Act(Action),
+    /// Edit a note in `$EDITOR`, then hand it to `App::finish_note`.
+    Editor {
+        session_id: String,
+        text: String,
+    },
+}
+
+/// A side effect on sessions or tmux, run by the event loop through `actions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Jump(Pane),
+    Resume {
+        session_id: String,
+        name: String,
+        cwd: PathBuf,
+    },
+    Kill {
+        pid: u32,
+        session_id: String,
+    },
+    KillWithPane {
+        pid: u32,
+        session_id: String,
+        pane_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmed {
+    Act(Action),
+    /// Save the session (when not saved), then act.
+    Park(Action),
+    Unsave(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overlay {
+    Confirm {
+        message: String,
+        then: Confirmed,
+    },
+    /// Single-line note editor.
+    Note {
+        session_id: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
 }
 
 pub struct App {
     pub tab: Tab,
     pub live: Vec<LiveSession>,
-    /// `None` when the store failed to load; the error is in `status`.
+    /// `None` when the store failed to load; the error is in `notice`.
     pub store: Option<Store>,
     pub transcripts: HashMap<String, Option<Transcript>>,
     pub views: Vec<SavedView>,
@@ -54,8 +109,9 @@ pub struct App {
     /// The filter of the current tab is being typed.
     pub filtering: bool,
     pub scroll: u16,
+    pub overlay: Option<Overlay>,
     /// Latest error or message, shown in the status line.
-    pub status: Option<String>,
+    pub notice: Option<Notice>,
     pub live_error: Option<String>,
     pub refreshing: bool,
     pub loaded: bool,
@@ -63,9 +119,9 @@ pub struct App {
 
 impl App {
     pub fn new(store: anyhow::Result<Store>, now: Timestamp) -> Self {
-        let (store, status) = match store {
+        let (store, notice) = match store {
             Ok(store) => (Some(store), None),
-            Err(error) => (None, Some(format!("{error:#}"))),
+            Err(error) => (None, Some(Notice::error(format!("{error:#}")))),
         };
         let mut app = Self {
             tab: Tab::Live,
@@ -79,7 +135,8 @@ impl App {
             filter: [String::new(), String::new()],
             filtering: false,
             scroll: 0,
-            status,
+            overlay: None,
+            notice,
             live_error: None,
             refreshing: true,
             loaded: false,
@@ -246,6 +303,9 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Effect::Quit;
         }
+        if self.overlay.is_some() {
+            return self.on_overlay_key(key);
+        }
         if self.filtering {
             self.on_filter_key(key);
             return Effect::None;
@@ -258,7 +318,6 @@ impl App {
                 self.filter[self.tab.index()].clear();
                 self.rebuild();
             }
-            KeyCode::Esc => return Effect::Quit,
             KeyCode::Tab | KeyCode::BackTab => self.switch_tab(match self.tab {
                 Tab::Live => Tab::Saved,
                 Tab::Saved => Tab::Live,
@@ -282,6 +341,13 @@ impl App {
                 self.refreshing = true;
                 return Effect::Refresh;
             }
+            KeyCode::Enter => return self.enter(),
+            KeyCode::Char('s') if self.tab == Tab::Live => self.save_selected(),
+            KeyCode::Char('u') if self.tab == Tab::Saved => self.ask_unsave(),
+            KeyCode::Char('n') => return self.edit_note(),
+            KeyCode::Char('x') if self.tab == Tab::Live => self.ask_kill(false, false),
+            KeyCode::Char('X') if self.tab == Tab::Live => self.ask_kill(true, false),
+            KeyCode::Char('K') => self.ask_kill(true, true),
             _ => {}
         }
         Effect::None
@@ -302,5 +368,310 @@ impl App {
             _ => return,
         }
         self.rebuild();
+    }
+
+    fn on_overlay_key(&mut self, key: KeyEvent) -> Effect {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match self.overlay.take() {
+            Some(Overlay::Confirm { message, then }) => match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => return self.confirmed(then),
+                KeyCode::Char('n') | KeyCode::Esc => {}
+                _ => self.overlay = Some(Overlay::Confirm { message, then }),
+            },
+            Some(Overlay::Note {
+                session_id,
+                mut text,
+            }) => match key.code {
+                KeyCode::Char('e') if ctrl => return Effect::Editor { session_id, text },
+                KeyCode::Enter => self.set_note(&session_id, text),
+                KeyCode::Esc => {}
+                code => {
+                    match code {
+                        KeyCode::Backspace => {
+                            text.pop();
+                        }
+                        KeyCode::Char(c) if !ctrl => text.push(c),
+                        _ => {}
+                    }
+                    self.overlay = Some(Overlay::Note { session_id, text });
+                }
+            },
+            None => {}
+        }
+        Effect::None
+    }
+
+    fn confirmed(&mut self, then: Confirmed) -> Effect {
+        match then {
+            Confirmed::Act(action) => Effect::Act(action),
+            Confirmed::Park(action) => {
+                let session_id = match &action {
+                    Action::Kill { session_id, .. } | Action::KillWithPane { session_id, .. } => {
+                        session_id.clone()
+                    }
+                    _ => return Effect::Act(action),
+                };
+                // Keep the bookmark even if the kill then fails.
+                if !self.is_saved(&session_id) {
+                    let Some(session) = self
+                        .live
+                        .iter()
+                        .find(|s| s.session_id == session_id)
+                        .cloned()
+                    else {
+                        return Effect::None;
+                    };
+                    if !self.with_store(|store, now| store.save(&session, None, now)) {
+                        return Effect::None;
+                    }
+                }
+                Effect::Act(action)
+            }
+            Confirmed::Unsave(session_id) => {
+                let name = self
+                    .store
+                    .as_ref()
+                    .and_then(|s| s.get(&session_id))
+                    .map(|e| e.name.clone())
+                    .unwrap_or_default();
+                if self.with_store(|store, _| {
+                    store.unsave(&session_id);
+                }) {
+                    self.notice = Some(Notice::info(format!("unsaved {name}")));
+                }
+                Effect::None
+            }
+        }
+    }
+
+    fn enter(&mut self) -> Effect {
+        match self.tab {
+            Tab::Live => {
+                let Some(session) = self.selected_live() else {
+                    return Effect::None;
+                };
+                match &session.pane {
+                    Some(pane) => Effect::Act(Action::Jump(pane.clone())),
+                    None => {
+                        self.notice = Some(Notice::error(format!(
+                            "{} is not in a tmux pane; nothing to jump to",
+                            session.name
+                        )));
+                        Effect::None
+                    }
+                }
+            }
+            Tab::Saved => {
+                let Some(view) = self.selected_view() else {
+                    return Effect::None;
+                };
+                let entry = &view.entry;
+                match view.state {
+                    State::Running => match view.live.as_ref().and_then(|l| l.pane.clone()) {
+                        Some(pane) => Effect::Act(Action::Jump(pane)),
+                        None => {
+                            self.notice = Some(Notice::error(format!(
+                                "{} runs outside tmux; nothing to jump to",
+                                entry.name
+                            )));
+                            Effect::None
+                        }
+                    },
+                    State::Parked if entry.cwd.is_dir() => Effect::Act(Action::Resume {
+                        session_id: entry.session_id.clone(),
+                        name: entry.name.clone(),
+                        cwd: entry.cwd.clone(),
+                    }),
+                    State::Parked => {
+                        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+                        self.overlay = Some(Overlay::Confirm {
+                            message: format!(
+                                "{} no longer exists. Resume {} from {}?",
+                                entry.cwd.display(),
+                                entry.name,
+                                home.display()
+                            ),
+                            then: Confirmed::Act(Action::Resume {
+                                session_id: entry.session_id.clone(),
+                                name: entry.name.clone(),
+                                cwd: home,
+                            }),
+                        });
+                        Effect::None
+                    }
+                    State::Gone => {
+                        self.notice = Some(Notice::error(format!(
+                            "{} has no transcript left; it can only be unsaved",
+                            entry.name
+                        )));
+                        Effect::None
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_selected(&mut self) {
+        let Some(session) = self.selected_live().cloned() else {
+            return;
+        };
+        if self.is_saved(&session.session_id) {
+            self.filter[Tab::Saved.index()].clear();
+            self.selected[Tab::Saved.index()] = Some(session.session_id);
+            self.switch_tab(Tab::Saved);
+            self.rebuild();
+            return;
+        }
+        if self.with_store(|store, now| store.save(&session, None, now)) {
+            self.notice = Some(Notice::info(format!("saved {}", session.name)));
+            self.overlay = Some(Overlay::Note {
+                session_id: session.session_id,
+                text: String::new(),
+            });
+        }
+    }
+
+    fn ask_unsave(&mut self) {
+        if let Some(view) = self.selected_view() {
+            self.overlay = Some(Overlay::Confirm {
+                message: format!("Unsave {}? Its note is lost.", view.entry.name),
+                then: Confirmed::Unsave(view.entry.session_id.clone()),
+            });
+        }
+    }
+
+    fn edit_note(&mut self) -> Effect {
+        let Some(session_id) = self.selected_id().map(str::to_owned) else {
+            return Effect::None;
+        };
+        let text = self.note(&session_id).unwrap_or("").to_owned();
+        // The inline editor holds one line; a longer note goes to $EDITOR whole.
+        if text.contains('\n') {
+            return Effect::Editor { session_id, text };
+        }
+        self.overlay = Some(Overlay::Note { session_id, text });
+        Effect::None
+    }
+
+    /// The result of editing a note in `$EDITOR`.
+    pub fn finish_note(&mut self, session_id: &str, edited: anyhow::Result<String>) {
+        match edited {
+            Ok(text) => self.set_note(session_id, text),
+            Err(error) => self.notice = Some(Notice::error(format!("{error:#}"))),
+        }
+    }
+
+    /// Sets the note, saving the session first when it is only live.
+    fn set_note(&mut self, session_id: &str, text: String) {
+        let live = self
+            .live
+            .iter()
+            .find(|s| s.session_id == session_id)
+            .cloned();
+        self.with_store(|store, now| {
+            if store.get(session_id).is_some() {
+                store.set_note(session_id, text, now);
+            } else if let Some(session) = &live {
+                store.save(session, Some(text), now);
+            }
+        });
+    }
+
+    /// `x` (`with_pane: false`), `X`, and `K` (`park: true`).
+    fn ask_kill(&mut self, with_pane: bool, park: bool) {
+        let session = match self.tab {
+            Tab::Live => self.selected_live().cloned(),
+            Tab::Saved => self.selected_view().and_then(|v| v.live.clone()),
+        };
+        let Some(session) = session else {
+            if self.tab == Tab::Saved && self.selected_view().is_some() {
+                self.notice = Some(Notice::error("not running; nothing to park".to_owned()));
+            }
+            return;
+        };
+        let name = &session.name;
+        let kill = Action::Kill {
+            pid: session.pid,
+            session_id: session.session_id.clone(),
+        };
+        let (action, message) = match (&session.pane, with_pane) {
+            (_, false) => (
+                kill,
+                format!("Kill {name} (pid {})? Its pane stays.", session.pid),
+            ),
+            (Some(pane), true) if pane.sole => (
+                Action::KillWithPane {
+                    pid: session.pid,
+                    session_id: session.session_id.clone(),
+                    pane_id: pane.pane_id.clone(),
+                },
+                format!("Kill {name} and close its pane {}?", pane.target),
+            ),
+            (Some(pane), true) => (
+                kill,
+                format!(
+                    "Pane {} runs other processes, so it stays. Kill only {name} (pid {})?",
+                    pane.target, session.pid
+                ),
+            ),
+            (None, true) => (
+                kill,
+                format!(
+                    "{name} is not in a tmux pane. Kill it (pid {})?",
+                    session.pid
+                ),
+            ),
+        };
+        let (message, then) = if park {
+            let save = if self.is_saved(&session.session_id) {
+                ""
+            } else {
+                "Save it, then: "
+            };
+            (format!("Park. {save}{message}"), Confirmed::Park(action))
+        } else {
+            (message, Confirmed::Act(action))
+        };
+        self.overlay = Some(Overlay::Confirm { message, then });
+    }
+
+    /// Changes the store and writes it. False when the store is unavailable or the
+    /// write failed; the reason is in `notice`.
+    fn with_store(&mut self, change: impl FnOnce(&mut Store, Timestamp)) -> bool {
+        let Some(store) = self.store.as_mut() else {
+            self.notice = Some(Notice::error(
+                "the saved list did not load; fix it and restart".to_owned(),
+            ));
+            return false;
+        };
+        change(store, Timestamp::now());
+        let written = store.write();
+        self.rebuild();
+        match written {
+            Ok(()) => true,
+            Err(error) => {
+                self.notice = Some(Notice::error(format!("{error:#}")));
+                false
+            }
+        }
+    }
+
+    /// The result of an `Effect::Act` that did not leave the TUI.
+    pub fn acted(&mut self, result: anyhow::Result<Outcome>) {
+        self.notice = Some(match result {
+            Ok(Outcome::Done(text) | Outcome::Exit(text)) => Notice::info(text),
+            Err(error) => Notice::error(format!("{error:#}")),
+        });
+        self.refreshing = true;
+    }
+}
+
+impl Notice {
+    pub fn info(text: String) -> Self {
+        Self { text, error: false }
+    }
+
+    pub fn error(text: String) -> Self {
+        Self { text, error: true }
     }
 }

@@ -5,6 +5,7 @@ mod app;
 mod ui;
 
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -12,23 +13,30 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
 
-pub use app::{App, Effect, Snapshot, Tab};
+pub use app::{Action, App, Confirmed, Effect, Notice, Overlay, Snapshot, Tab};
 pub use ui::draw;
 
+use crate::actions::{self, Outcome, Runner, System};
 use crate::live::{self, Machine, Source};
 use crate::saved::Store;
 
 /// How often live data is reloaded without asking.
 const REFRESH: Duration = Duration::from_secs(3);
 
-pub fn run(data_dir: &Path) -> anyhow::Result<()> {
+/// Returns a command for the user to run when an action leaves the TUI (outside tmux).
+pub fn run(data_dir: &Path) -> anyhow::Result<Option<String>> {
     let mut app = App::new(Store::load(data_dir), Timestamp::now());
-    let (requests, snapshots) = spawn_refresher(Machine::default());
+    let machine = Machine::default();
+    let (requests, snapshots) = spawn_refresher(machine.clone());
     let _ = requests.send(app.saved_ids());
     // `init` also restores the terminal on panic.
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, &mut app, &requests, &snapshots);
+    let result = event_loop(&mut terminal, &mut app, &machine, &requests, &snapshots);
     ratatui::restore();
     result
 }
@@ -36,9 +44,10 @@ pub fn run(data_dir: &Path) -> anyhow::Result<()> {
 fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
+    machine: &Machine,
     requests: &Sender<Vec<String>>,
     snapshots: &Receiver<Snapshot>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     loop {
         while let Ok(snapshot) = snapshots.try_recv() {
             app.apply(snapshot);
@@ -54,13 +63,55 @@ fn event_loop(
             continue;
         }
         match app.on_key(key) {
-            Effect::Quit => return Ok(()),
+            Effect::Quit => return Ok(None),
             Effect::Refresh => {
+                let _ = requests.send(app.saved_ids());
+            }
+            Effect::Act(action) => {
+                app.notice = Some(Notice::info("working…".to_owned()));
+                terminal.draw(|frame| draw(frame, app))?;
+                match act(&System, machine, &action) {
+                    Ok(Outcome::Exit(command)) => return Ok(Some(command)),
+                    result => app.acted(result),
+                }
+                let _ = requests.send(app.saved_ids());
+            }
+            Effect::Editor { session_id, text } => {
+                let edited = suspend(terminal, || crate::edit_in_editor(&text))?;
+                app.finish_note(&session_id, edited);
                 let _ = requests.send(app.saved_ids());
             }
             Effect::None => {}
         }
     }
+}
+
+pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyhow::Result<Outcome> {
+    match action {
+        Action::Jump(pane) => actions::jump(runner, pane),
+        Action::Resume {
+            session_id,
+            name,
+            cwd,
+        } => actions::resume(runner, session_id, name, cwd),
+        Action::Kill { pid, session_id } => actions::kill(runner, source, *pid, session_id),
+        Action::KillWithPane {
+            pid,
+            session_id,
+            pane_id,
+        } => actions::kill_with_pane(runner, source, *pid, session_id, pane_id),
+    }
+}
+
+/// Hands the terminal to another program, then takes it back.
+fn suspend<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Result<T> {
+    disable_raw_mode()?;
+    execute!(io::stdout(), LeaveAlternateScreen)?;
+    let result = run();
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    enable_raw_mode()?;
+    terminal.clear()?;
+    Ok(result)
 }
 
 /// Loads a snapshot every `REFRESH`, or right away when asked. A request carries the
