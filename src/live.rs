@@ -123,11 +123,10 @@ pub trait Source {
     fn transcript(&self, session_id: &str) -> Option<Transcript>;
 }
 
-/// This machine: the `claude` and `tmux` commands, `~/.claude` and `/proc`.
+/// This machine: the `claude` and `tmux` commands, `~/.claude` and the process table.
 #[derive(Debug, Clone)]
 pub struct Machine {
     pub claude_home: PathBuf,
-    pub proc: PathBuf,
     pub transcripts: std::sync::Arc<transcript::Cache>,
 }
 
@@ -135,7 +134,6 @@ impl Default for Machine {
     fn default() -> Self {
         Self {
             claude_home: claude_home(),
-            proc: PathBuf::from("/proc"),
             transcripts: Default::default(),
         }
     }
@@ -149,10 +147,17 @@ pub fn claude_home() -> PathBuf {
 
 impl Source for Machine {
     fn agents(&self) -> anyhow::Result<Vec<Agent>> {
-        let output = Command::new("claude")
-            .args(["agents", "--json"])
-            .output()
-            .context("running `claude agents --json`")?;
+        let run = |program: &str| Command::new(program).args(["agents", "--json"]).output();
+        let mut output = run("claude");
+        // An npm install on Windows provides `claude.cmd`, which `Command` does not find.
+        if cfg!(windows)
+            && output
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            output = run("claude.cmd");
+        }
+        let output = output.context("running `claude agents --json`")?;
         if !output.status.success() {
             bail!(
                 "`claude agents --json` failed: {}",
@@ -177,7 +182,14 @@ impl Source for Machine {
     }
 
     fn parents(&self) -> HashMap<u32, u32> {
-        read_parents(&self.proc)
+        let Some(system) = processes(None) else {
+            return HashMap::new();
+        };
+        system
+            .processes()
+            .iter()
+            .filter_map(|(pid, process)| Some((pid.as_u32(), process.parent()?.as_u32())))
+            .collect()
     }
 
     fn transcript(&self, session_id: &str) -> Option<Transcript> {
@@ -213,25 +225,18 @@ pub fn parse_panes(text: &str) -> Vec<TmuxPane> {
         .collect()
 }
 
-/// Parent pids from `<proc>/<pid>/stat`.
-pub fn read_parents(proc: &Path) -> HashMap<u32, u32> {
-    let Ok(entries) = std::fs::read_dir(proc) else {
-        return HashMap::new();
+/// The process table, of `pid` alone or of every process; parents and states only.
+/// `None` when the platform's process table cannot be read.
+pub fn processes(pid: Option<u32>) -> Option<sysinfo::System> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+    let mut system = sysinfo::System::new().ok()?;
+    let only = pid.map(|pid| [Pid::from_u32(pid)]);
+    let which = match &only {
+        Some(pid) => ProcessesToUpdate::Some(pid),
+        None => ProcessesToUpdate::All,
     };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-            Some((pid, parse_stat_ppid(&stat)?))
-        })
-        .collect()
-}
-
-/// The ppid field of `/proc/<pid>/stat`; the command name may hold spaces and parens.
-pub fn parse_stat_ppid(stat: &str) -> Option<u32> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(1)?.parse().ok()
+    system.refresh_processes_specifics(which, true, ProcessRefreshKind::nothing().without_tasks());
+    Some(system)
 }
 
 /// Loads and joins every source. Only a failing `claude agents` is an error.
@@ -337,18 +342,7 @@ pub fn resolve_pane(
 pub fn tilde(path: &Path) -> String {
     match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~/{}", rest.display()),
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
         None => path.display().to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stat_ppid_survives_odd_names() {
-        assert_eq!(parse_stat_ppid("42 (my (odd) cmd) S 7 42 42 0"), Some(7));
-        assert_eq!(parse_stat_ppid("garbage"), None);
     }
 }

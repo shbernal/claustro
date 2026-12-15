@@ -72,7 +72,7 @@ No tmux server means no panes, which is a normal state.
 
 ### Resolving a session's pane
 
-1. Walk the Claude pid's ancestors through `/proc/<pid>/stat` (field 4, read after the last `)` because command names can hold spaces and parentheses).
+1. Walk the Claude pid's ancestors through the process table (`sysinfo`: `/proc` on Linux, `libproc` on macOS).
 2. The pane named by the session file's `tmux` field wins, but only if its `pane_pid` is the Claude pid or one of those ancestors.
 3. Otherwise, the first ancestor that is some pane's `pane_pid`.
 
@@ -99,3 +99,4 @@ tmux finds the server and client through `$TMUX`, so claustro running inside ano
 Before any kill, claustro re-runs `claude agents --json` and refuses unless the pid still belongs to the same `sessionId`.
 `X` and `K` also refuse unless the freshly resolved pane is the one shown and is still sole.
 The kill is `SIGTERM`, then `SIGKILL` after 3 s if the process is still alive (not counting zombies).
+Windows has no `SIGTERM`, so there the first signal already terminates the process.

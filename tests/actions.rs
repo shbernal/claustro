@@ -117,12 +117,12 @@ fn resumes_in_a_new_window() {
 fn prints_the_resume_command_outside_tmux() {
     let fake = Fake::new(false);
     let outcome = actions::resume(&fake, ALPHA, "alpha-01", Path::new("/tmp/it's here")).unwrap();
-    assert_eq!(
-        outcome,
-        Outcome::Exit(format!(
-            "cd '/tmp/it'\\''s here' && claude --resume {ALPHA}"
-        ))
-    );
+    let expected = if cfg!(windows) {
+        format!("Set-Location -LiteralPath '/tmp/it''s here'; claude --resume '{ALPHA}'")
+    } else {
+        format!("cd '/tmp/it'\\''s here' && claude --resume {ALPHA}")
+    };
+    assert_eq!(outcome, Outcome::Exit(expected));
 }
 
 #[test]
@@ -192,4 +192,29 @@ fn refuses_a_pane_that_is_not_the_resolved_one_or_not_sole() {
         actions::kill_with_pane(&fake, &Fixture { tmux: true }, 500, ECHO, "%5").unwrap_err();
     assert!(error.to_string().contains("other processes"), "{error}");
     assert!(fake.log().is_empty());
+}
+
+#[test]
+fn the_system_runner_terminates_a_real_process() {
+    use claustro::actions::System;
+    let mut child = if cfg!(windows) {
+        std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+    } else {
+        std::process::Command::new("sleep").arg("60").spawn()
+    }
+    .unwrap();
+    let pid = child.id();
+    assert!(System.alive(pid));
+    System.signal(pid, Signal::Term).unwrap();
+    // Unreaped, the child stays a zombie, which `alive` counts as dead.
+    let dead = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        !System.alive(pid)
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(dead, "pid {pid} survived SIGTERM");
 }

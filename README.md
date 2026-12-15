@@ -36,6 +36,7 @@ cargo install --git https://github.com/shbernal/claustro
 ```
 
 It needs `claude` and, for panes, `tmux` on `PATH`.
+It runs on Linux, macOS and Windows. Windows has no native tmux, so there claustro lists, saves and kills sessions, and prints the command to resume one.
 
 ## Quickstart
 

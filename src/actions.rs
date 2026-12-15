@@ -19,6 +19,7 @@ pub trait Runner {
     /// Runs tmux and returns its stdout.
     fn tmux(&self, args: &[&str]) -> anyhow::Result<String>;
     fn signal(&self, pid: u32, signal: Signal) -> anyhow::Result<()>;
+    /// The process exists and is not a zombie.
     fn alive(&self, pid: u32) -> bool;
     fn sleep(&self, duration: Duration);
     /// claustro runs inside a tmux client.
@@ -45,29 +46,37 @@ impl Runner for System {
     }
 
     fn signal(&self, pid: u32, signal: Signal) -> anyhow::Result<()> {
-        let flag = match signal {
-            Signal::Term => "-TERM",
-            Signal::Kill => "-KILL",
+        let system = crate::live::processes(Some(pid));
+        let Some(process) = system
+            .as_ref()
+            .and_then(|s| s.process(sysinfo::Pid::from_u32(pid)))
+        else {
+            bail!("pid {pid} is not running");
         };
-        let status = Command::new("kill")
-            .args([flag, &pid.to_string()])
-            .status()
-            .context("running kill")?;
-        if !status.success() {
-            bail!("kill {flag} {pid} failed");
+        // Windows has no SIGTERM: a terminate request there is a hard kill.
+        let sent = match signal {
+            Signal::Term => process
+                .kill_with(sysinfo::Signal::Term)
+                .unwrap_or_else(|| process.kill()),
+            Signal::Kill => process.kill(),
+        };
+        if !sent {
+            bail!("could not send {signal:?} to pid {pid}");
         }
         Ok(())
     }
 
     fn alive(&self, pid: u32) -> bool {
         // A zombie is dead for our purpose.
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|stat| {
-                let state = stat[stat.rfind(')')? + 1..].split_whitespace().next()?;
-                Some(state != "Z" && state != "X")
+        crate::live::processes(Some(pid))
+            .as_ref()
+            .and_then(|s| s.process(sysinfo::Pid::from_u32(pid)))
+            .is_some_and(|p| {
+                !matches!(
+                    p.status(),
+                    sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+                )
             })
-            .unwrap_or(false)
     }
 
     fn sleep(&self, duration: Duration) {
@@ -113,10 +122,7 @@ pub fn resume(
 ) -> anyhow::Result<Outcome> {
     let command = format!("claude --resume {}", shell_quote(session_id));
     if !runner.in_tmux() {
-        return Ok(Outcome::Exit(format!(
-            "cd {} && {command}",
-            shell_quote(&cwd.to_string_lossy())
-        )));
+        return Ok(Outcome::Exit(resume_outside_tmux(session_id, cwd)));
     }
     let cwd = cwd.to_string_lossy();
     let pane_id = runner.tmux(&[
@@ -223,6 +229,26 @@ fn pane_exists(runner: &impl Runner, pane_id: &str) -> bool {
     runner
         .tmux(&["list-panes", "-a", "-F", "#{pane_id}"])
         .is_ok_and(|out| out.lines().any(|line| line == pane_id))
+}
+
+/// The command that resumes a session from the user's shell: POSIX, or PowerShell on
+/// Windows, where tmux does not run.
+pub fn resume_outside_tmux(session_id: &str, cwd: &Path) -> String {
+    let cwd = cwd.to_string_lossy();
+    if cfg!(windows) {
+        // Single quotes take everything literally in PowerShell; `'` doubles.
+        format!(
+            "Set-Location -LiteralPath '{}'; claude --resume '{}'",
+            cwd.replace('\'', "''"),
+            session_id.replace('\'', "''")
+        )
+    } else {
+        format!(
+            "cd {} && claude --resume {}",
+            shell_quote(&cwd),
+            shell_quote(session_id)
+        )
+    }
 }
 
 /// Single-quotes `text` for a POSIX shell when it needs it.
