@@ -64,6 +64,16 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
+    if cli.data_dir == saved::default_dir()
+        && let Some(legacy) = saved::legacy_dir()
+        && let Some(old) = saved::adopt(&legacy, &cli.data_dir)?
+    {
+        eprintln!(
+            "claustro: moved the saved list from {} to {}",
+            old.display(),
+            cli.data_dir.display()
+        );
+    }
     let machine = Machine::default();
     let now = Timestamp::now();
     match cli.command {

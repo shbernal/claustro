@@ -53,14 +53,44 @@ pub struct Store {
     pub entries: Vec<SavedEntry>,
 }
 
+/// `$XDG_DATA_HOME/claustro`, else `~/.local/share/claustro`, on macOS too. A relative
+/// `XDG_DATA_HOME` is ignored, as the spec requires. On Windows, `%APPDATA%\claustro`.
 pub fn default_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| {
-            std::env::home_dir()
-                .unwrap_or_default()
-                .join(".local/share")
-        })
-        .join("claustro")
+    #[cfg(windows)]
+    let base = dirs::data_dir();
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local").join("share")));
+    base.unwrap_or_default().join("claustro")
+}
+
+/// Moves `saved.json` from `legacy` into `dir` when `dir` has none. Returns the path it
+/// was moved from.
+pub fn adopt(legacy: &Path, dir: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let (old, new) = (legacy.join("saved.json"), dir.join("saved.json"));
+    if new.exists() || !old.is_file() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // A rename cannot cross filesystems; a copy can.
+    if std::fs::rename(&old, &new).is_err() {
+        std::fs::copy(&old, &new)
+            .with_context(|| format!("moving {} to {}", old.display(), new.display()))?;
+        std::fs::remove_file(&old).with_context(|| format!("removing {}", old.display()))?;
+    }
+    let _ = std::fs::remove_dir(legacy);
+    Ok(Some(old))
+}
+
+/// Where macOS builds kept the saved list before it followed XDG.
+pub fn legacy_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let home = std::env::home_dir()?;
+    Some(home.join("Library/Application Support/claustro"))
 }
 
 impl Store {

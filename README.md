@@ -83,7 +83,7 @@ A session is a session id or unique prefix, a name or, for `save`, a pid.
 `claude agents --json` decides which sessions are alive.
 claustro joins each one with its per-process file in `~/.claude/sessions/`, its tmux pane and the tail of its transcript.
 It reads `~/.claude/` and never writes to it.
-The saved list lives in `$XDG_DATA_HOME/claustro/saved.json`, or `CLAUSTRO_DATA_DIR`.
+The saved list lives in `$XDG_DATA_HOME/claustro/saved.json` (default `~/.local/share`, on macOS too), `%APPDATA%\claustro\saved.json` on Windows, or `CLAUSTRO_DATA_DIR`.
 
 Those Claude Code files are undocumented internals.
 [docs/data-sources.md](docs/data-sources.md) describes them and the version they were checked against.
