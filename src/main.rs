@@ -85,10 +85,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Command::List { json }) => {
             let sessions = live::load(&machine)?;
+            let mut store = Store::load(&cli.data_dir)?;
+            if store.follow_names(&sessions) {
+                store.write()?;
+            }
             if json {
                 return emit(serde_json::to_string_pretty(&sessions)? + "\n");
             }
-            let store = Store::load(&cli.data_dir)?;
             let mut out = String::new();
             for session in &sessions {
                 let status = session.status.label();
