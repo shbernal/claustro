@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -16,7 +17,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         match self {
             Tab::Live => 0,
             Tab::Saved => 1,
@@ -105,6 +106,8 @@ pub struct App {
     /// Selected session id per tab, kept across refreshes.
     selected: [Option<String>; 2],
     cursor: [usize; 2],
+    /// First visible row of each tab's list, kept between frames so the view only scrolls when the cursor reaches an edge.
+    pub list_offset: [Cell<usize>; 2],
     pub filter: [String; 2],
     /// The filter of the current tab is being typed.
     pub filtering: bool,
@@ -132,6 +135,7 @@ impl App {
             now,
             selected: [None, None],
             cursor: [0, 0],
+            list_offset: Default::default(),
             filter: [String::new(), String::new()],
             filtering: false,
             scroll: 0,
@@ -277,8 +281,8 @@ impl App {
             return;
         }
         let i = self.tab.index();
-        let cursor = self.cursor[i].saturating_add_signed(delta).min(len - 1);
-        self.select_row(cursor);
+        let cursor = (self.cursor[i] as isize + delta).rem_euclid(len as isize);
+        self.select_row(cursor as usize);
     }
 
     fn select_row(&mut self, cursor: usize) {

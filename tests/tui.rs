@@ -434,3 +434,38 @@ fn prints_this_machine() {
     press(&mut app, KeyCode::Tab);
     println!("{}", screen(&app, 140, 40));
 }
+
+#[test]
+fn the_cursor_wraps_around() {
+    let mut app = app();
+    let rows = app.rows(Tab::Live).len();
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.cursor(), 0);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.cursor(), rows - 1);
+}
+
+#[test]
+fn the_list_scrolls_only_at_its_edges() {
+    let mut app = app();
+    let rows = app.rows(Tab::Live).len();
+    // Two visible rows: tabs, status and footer lines plus the list border take five.
+    let height = 7;
+    press(&mut app, KeyCode::End);
+    let first_row = |app: &App| -> String {
+        let screen = screen(app, 140, height);
+        screen
+            .lines()
+            .nth(2)
+            .unwrap()
+            .chars()
+            .skip(2)
+            .take(30)
+            .collect()
+    };
+    let before = first_row(&app);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.cursor(), rows - 2);
+    assert_eq!(first_row(&app), before);
+}

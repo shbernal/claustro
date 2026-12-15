@@ -83,8 +83,12 @@ fn draw_list(frame: &mut Frame, app: &App, area: Rect) {
         .block(Block::bordered().title(title))
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
         .highlight_symbol("▌");
-    let mut state = ListState::default().with_selected((!empty).then(|| app.cursor()));
+    let offset = &app.list_offset[app.tab.index()];
+    let mut state = ListState::default()
+        .with_offset(offset.get())
+        .with_selected((!empty).then(|| app.cursor()));
     frame.render_stateful_widget(list, area, &mut state);
+    offset.set(state.offset());
     if empty {
         let text = if !app.loaded {
             "loading…"
