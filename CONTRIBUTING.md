@@ -21,7 +21,7 @@ cargo fmt
 cargo test --test tui -- --ignored --nocapture   # print the TUI over the sessions on your machine
 ```
 
-There are no git hooks. CI runs a format check, clippy and the tests on every push to `main` and every pull request.
+There are no git hooks. CI runs a format check, then clippy and the tests on Linux, macOS and Windows, on every push to `main` and every pull request.
 
 ## Testing by hand
 
