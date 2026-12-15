@@ -1,8 +1,12 @@
 <div align="center">
 
-# claustro
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/banner/banner-dark.svg"><img alt="claustro: Dead simple TUI to save Claude sessions" src="assets/banner/banner-light.svg"></picture>
 
 Park a Claude Code session, close its pane, come back to the answer later.
+
+[![CI][ci-badge]][ci]
+[![Rust][rust-badge]][cargo]
+[![License][license-badge]][license]
 
 ---
 
@@ -10,9 +14,9 @@ Park a Claude Code session, close its pane, come back to the answer later.
 
 ---
 
-</div>
+<img src="assets/demo/demo.gif" alt="claustro: save a session with a note, park it, read the answer in the Saved tab">
 
-<!-- Demo: record the TUI with VHS (Live tab, save with a note, K to park, Saved tab, Enter to resume) into assets/demo.gif. -->
+</div>
 
 claustro is a terminal UI for the Claude Code sessions running on this machine, most of them in tmux panes.
 It lists them with the last answer each one gave, keeps a saved list with your notes, and kills, jumps to or resumes sessions.
@@ -24,12 +28,16 @@ It lists them with the last answer each one gave, keeps a saved list with your n
 
 ## Why?
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/why-dark.svg"><img align="right" width="160" alt="A monk facing a wall of idle panes" src="assets/spots/why-light.svg"></picture>
+
 You ask Claude something, the answer is long, and you want to read it tomorrow.
 Leaving the pane open piles up dozens of idle sessions.
 Closing it means you later need the session id and the directory to `claude --resume`.
 claustro remembers both, shows the parked answer without opening the session, and resumes it in one keypress.
 
 ## Install
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/install-dark.svg"><img align="right" width="160" alt="A monk arriving at the cloister gate" src="assets/spots/install-light.svg"></picture>
 
 ```bash
 cargo install --git https://github.com/shbernal/claustro
@@ -38,6 +46,8 @@ cargo install --git https://github.com/shbernal/claustro
 It needs `claude` and, for panes, `tmux` on `PATH`.
 
 ## Quickstart
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/story/story-dark.svg"><img alt="Save with s, park with K, later resume with Enter" src="assets/story/story-light.svg"></picture>
 
 1. Run `claustro` inside tmux. The `Live` tab lists the running sessions, most recently active first.
 2. Select a session and press `s`, type a note, press `Enter`.
@@ -79,14 +89,36 @@ A session is a session id or unique prefix, a name or, for `save`, a pid.
 
 ## How it works
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/how-it-works-dark.svg"><img align="right" width="160" alt="A monk reading a ledger, quill set aside" src="assets/spots/how-it-works-light.svg"></picture>
+
 `claude agents --json` decides which sessions are alive.
 claustro joins each one with its per-process file in `~/.claude/sessions/`, its tmux pane and the tail of its transcript.
 It reads `~/.claude/` and never writes to it.
 The saved list lives in `$XDG_DATA_HOME/claustro/saved.json`, or `CLAUSTRO_DATA_DIR`.
 
+```mermaid
+flowchart LR
+    agents["claude agents --json"]
+    sessions["~/.claude/sessions/&lt;pid&gt;.json"]
+    transcript["transcript tail"]
+    tmux["tmux panes"]
+    claustro(["claustro"])
+    saved[("saved.json")]
+
+    agents --> claustro
+    sessions -. read-only .-> claustro
+    transcript -. read-only .-> claustro
+    tmux --> claustro
+    claustro <--> saved
+    claustro -- "jump, kill, resume" --> tmux
+```
+
 Those Claude Code files are undocumented internals.
 [docs/data-sources.md](docs/data-sources.md) describes them and the version they were checked against.
 
-## License
-
-[MIT](LICENSE)
+[ci]: https://github.com/shbernal/claustro/actions/workflows/ci.yml
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/shbernal/claustro/ci.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=F0CF6A&labelColor=211A14&color=4F7A3A
+[cargo]: Cargo.toml
+[rust-badge]: https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fshbernal%2Fclaustro%2Fmain%2FCargo.toml&query=%24.package.rust-version&prefix=%E2%89%A5&style=for-the-badge&label=rust&logo=rust&logoColor=F0CF6A&labelColor=211A14&color=B83A26
+[license]: LICENSE
+[license-badge]: https://img.shields.io/github/license/shbernal/claustro?style=for-the-badge&logo=opensourceinitiative&logoColor=F0CF6A&labelColor=211A14&color=2D5687
