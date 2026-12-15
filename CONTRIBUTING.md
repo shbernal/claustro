@@ -4,7 +4,7 @@ claustro is an AI-native project. All of the code is AI-generated, and contribut
 
 ## Setup
 
-claustro is a Rust crate; `rust-version` in `Cargo.toml` is the minimum toolchain. Running it needs `claude` and, for panes, `tmux` on `PATH`.
+claustro is a Rust crate; `rust-version` in `Cargo.toml` is the minimum toolchain. Running it needs `claude` on `PATH`, and for panes the CLI of the host: `tmux`, `zellij`, `herdr`, `kitty` or `hyprctl`.
 
 ```bash
 git clone https://github.com/shbernal/claustro.git
@@ -26,8 +26,8 @@ There are no git hooks. CI runs a format check, then clippy and the tests on Lin
 ## Testing by hand
 
 - `CLAUSTRO_DATA_DIR=<dir>` keeps your real saved list out of the way.
-- Run claustro on a separate tmux server (`tmux -L test`) so jumps and resumes do not switch your own client.
-- Side effects (tmux, signals) go through `actions::Runner`; tests use a fake.
+- Run claustro on a separate tmux server (`tmux -L test`), zellij or herdr session so jumps and resumes do not switch your own client.
+- Side effects (host commands, signals) go through `actions::Runner`; tests use a fake.
 - Fixtures in `tests/fixtures/claude/` hold no personal content.
 
 ## Claude Code internals

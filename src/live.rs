@@ -1,4 +1,5 @@
-//! Claude Code sessions running now, joined with their tmux pane and transcript.
+//! Claude Code sessions running now, joined with the pane or window they run in and
+//! their transcript.
 //!
 //! `claude agents --json` is the authority on which sessions are alive; the per-process
 //! session files, tmux and the transcripts only enrich its entries.
@@ -11,7 +12,10 @@ use anyhow::{Context, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::host::{self, Backend, Host, HostKind, Process};
 use crate::transcript::{self, Transcript};
+
+pub use crate::host::Pane;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,21 +89,6 @@ pub struct TmuxPane {
 
 pub const PANE_FORMAT: &str = "#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Pane {
-    /// `<session_name>:<window_index>.<pane_index>`, usable with `tmux -t`.
-    pub target: String,
-    pub session_name: String,
-    pub window_index: u32,
-    pub window_name: String,
-    /// Stable id (`%42`); the one used to act on the pane.
-    pub pane_id: String,
-    pub shell_pid: u32,
-    /// The pane runs nothing but this Claude process, so killing the pane loses nothing else.
-    pub sole: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSession {
@@ -113,6 +102,8 @@ pub struct LiveSession {
     /// Latest of the start, the session file's updates and the transcript's mtime.
     pub active_at: Timestamp,
     pub version: Option<String>,
+    /// The nearest program hosting the process: `tmux`, `zellij`, `alacritty`, `code`, `ssh`…
+    pub host: Option<String>,
     pub pane: Option<Pane>,
     pub transcript: Option<Transcript>,
 }
@@ -121,20 +112,32 @@ impl LiveSession {
     pub fn title(&self) -> Option<&str> {
         self.transcript.as_ref()?.title.as_deref()
     }
+
+    /// The pane's target, else the host, else `-`.
+    pub fn place(&self) -> &str {
+        self.pane
+            .as_ref()
+            .map(|p| p.target.as_str())
+            .or(self.host.as_deref())
+            .unwrap_or("-")
+    }
 }
 
 /// Where the live data comes from; tests pass fixtures.
 pub trait Source {
     fn agents(&self) -> anyhow::Result<Vec<Agent>>;
     fn session_file(&self, pid: u32) -> Option<SessionFile>;
-    /// Empty when there is no tmux server.
-    fn panes(&self) -> Vec<TmuxPane>;
-    /// pid to parent pid, for every visible process.
-    fn parents(&self) -> HashMap<u32, u32>;
+    /// Every visible process.
+    fn processes(&self) -> HashMap<u32, Process>;
+    /// The `ZELLIJ_`, `HERDR_` and `KITTY_` variables of `pid`; empty when unreadable.
+    fn environ(&self, pid: u32) -> HashMap<String, String>;
+    /// Stdout of a read-only query such as `tmux list-panes`; `None` when it fails.
+    fn query(&self, program: &str, args: &[&str]) -> Option<String>;
     fn transcript(&self, session_id: &str) -> Option<Transcript>;
 }
 
-/// This machine: the `claude` and `tmux` commands, `~/.claude` and the process table.
+/// This machine: the `claude` command, the hosts' commands, `~/.claude` and the process
+/// table.
 #[derive(Debug, Clone)]
 pub struct Machine {
     pub claude_home: PathBuf,
@@ -182,25 +185,51 @@ impl Source for Machine {
         read_session_file(&self.claude_home.join("sessions"), pid)
     }
 
-    fn panes(&self) -> Vec<TmuxPane> {
-        Command::new("tmux")
-            .args(["list-panes", "-a", "-F", PANE_FORMAT])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| parse_panes(&String::from_utf8_lossy(&output.stdout)))
-            .unwrap_or_default()
-    }
-
-    fn parents(&self) -> HashMap<u32, u32> {
-        let Some(system) = processes(None) else {
+    fn processes(&self) -> HashMap<u32, Process> {
+        let Some(system) = processes(None, false) else {
             return HashMap::new();
         };
         system
             .processes()
             .iter()
-            .filter_map(|(pid, process)| Some((pid.as_u32(), process.parent()?.as_u32())))
+            .map(|(pid, process)| {
+                let entry = Process {
+                    parent: process.parent().map(|p| p.as_u32()),
+                    name: process.name().to_string_lossy().into_owned(),
+                };
+                (pid.as_u32(), entry)
+            })
             .collect()
+    }
+
+    fn environ(&self, pid: u32) -> HashMap<String, String> {
+        let system = processes(Some(pid), true);
+        let Some(process) = system
+            .as_ref()
+            .and_then(|s| s.process(sysinfo::Pid::from_u32(pid)))
+        else {
+            return HashMap::new();
+        };
+        process
+            .environ()
+            .iter()
+            .filter_map(|pair| {
+                let (key, value) = pair.to_str()?.split_once('=')?;
+                ["ZELLIJ_", "HERDR_", "KITTY_"]
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix))
+                    .then(|| (key.to_owned(), value.to_owned()))
+            })
+            .collect()
+    }
+
+    fn query(&self, program: &str, args: &[&str]) -> Option<String> {
+        Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     fn transcript(&self, session_id: &str) -> Option<Transcript> {
@@ -236,28 +265,31 @@ pub fn parse_panes(text: &str) -> Vec<TmuxPane> {
         .collect()
 }
 
-/// The process table, of `pid` alone or of every process; parents and states only.
-/// `None` when the platform's process table cannot be read.
-pub fn processes(pid: Option<u32>) -> Option<sysinfo::System> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+/// The process table, of `pid` alone or of every process: parents, names and states, and
+/// environments when asked. `None` when the platform's process table cannot be read.
+pub fn processes(pid: Option<u32>, environ: bool) -> Option<sysinfo::System> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     let mut system = sysinfo::System::new().ok()?;
     let only = pid.map(|pid| [Pid::from_u32(pid)]);
     let which = match &only {
         Some(pid) => ProcessesToUpdate::Some(pid),
         None => ProcessesToUpdate::All,
     };
-    system.refresh_processes_specifics(which, true, ProcessRefreshKind::nothing().without_tasks());
+    let mut kind = ProcessRefreshKind::nothing().without_tasks();
+    if environ {
+        kind = kind.with_environ(UpdateKind::Always);
+    }
+    system.refresh_processes_specifics(which, true, kind);
     Some(system)
 }
 
 /// Loads and joins every source. Only a failing `claude agents` is an error.
 pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
     let agents = source.agents()?;
-    let panes = source.panes();
-    let parents = if panes.is_empty() {
-        HashMap::new()
-    } else {
-        source.parents()
+    let processes = source.processes();
+    let mut queries = Queries {
+        source,
+        cache: HashMap::new(),
     };
     let mut sessions: Vec<LiveSession> = agents
         .into_iter()
@@ -268,7 +300,10 @@ pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
                     .as_deref()
                     .is_none_or(|id| id == agent.session_id)
             });
-            let pane = resolve_pane(agent.pid, file.as_ref(), &panes, &parents);
+            let host = host::find(agent.pid, &processes);
+            let pane = host
+                .as_ref()
+                .and_then(|h| locate(h, &agent, file.as_ref(), &processes, &mut queries));
             let transcript = source.transcript(&agent.session_id);
             let started_at = Timestamp::from_millisecond(agent.started_at).unwrap_or_default();
             let active_at = [
@@ -292,6 +327,7 @@ pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
                 started_at,
                 active_at,
                 version: file.and_then(|f| f.version),
+                host: host.map(|h| h.label()),
                 pane,
                 transcript,
             }
@@ -301,21 +337,179 @@ pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
     Ok(sessions)
 }
 
-/// The pane whose shell is `pid` or one of its ancestors. The session file's `tmux`
+/// Each query runs once per load.
+struct Queries<'a, S> {
+    source: &'a S,
+    cache: HashMap<Vec<String>, Option<String>>,
+}
+
+impl<S: Source> Queries<'_, S> {
+    fn get(&mut self, program: &str, args: &[&str]) -> Option<String> {
+        let key: Vec<String> = std::iter::once(program)
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        self.cache
+            .entry(key)
+            .or_insert_with(|| self.source.query(program, args))
+            .clone()
+    }
+}
+
+/// The pane or window `agent` runs in, under `host`.
+fn locate<S: Source>(
+    host: &Host,
+    agent: &Agent,
+    file: Option<&SessionFile>,
+    processes: &HashMap<u32, Process>,
+    queries: &mut Queries<S>,
+) -> Option<Pane> {
+    let sole = host::sole(agent.pid, host.root, processes);
+    match host.kind {
+        HostKind::Tmux => {
+            let listing = queries.get("tmux", &["list-panes", "-a", "-F", PANE_FORMAT])?;
+            resolve_pane(agent.pid, file, &parse_panes(&listing), processes)
+        }
+        HostKind::Zellij => {
+            let env = queries.source.environ(agent.pid);
+            let session = env.get("ZELLIJ_SESSION_NAME")?;
+            let id: u32 = env.get("ZELLIJ_PANE_ID")?.parse().ok()?;
+            let listing = queries.get(
+                "zellij",
+                &["-s", session, "action", "list-panes", "-t", "-j"],
+            )?;
+            let pane = host::parse_zellij_panes(&listing)
+                .into_iter()
+                .find(|p| p.id == id)?;
+            Some(Pane {
+                backend: Backend::Zellij,
+                target: format!("{session}:{}.{id}", pane.tab_position.unwrap_or(0) + 1),
+                session: session.clone(),
+                title: pane.tab_name.unwrap_or_default(),
+                tab: pane.tab_id.map(|t| t.to_string()).unwrap_or_default(),
+                id: format!("terminal_{id}"),
+                shell_pid: host.root,
+                sole,
+            })
+        }
+        HostKind::Herdr => herdr(host, agent, sole, queries),
+        HostKind::Kitty => {
+            kitty(host, agent, sole, queries).or_else(|| window(host, sole, queries))
+        }
+        HostKind::Terminal => window(host, sole, queries),
+        HostKind::Editor | HostKind::Ssh => None,
+    }
+}
+
+fn herdr<S: Source>(
+    host: &Host,
+    agent: &Agent,
+    sole: bool,
+    queries: &mut Queries<S>,
+) -> Option<Pane> {
+    let env = queries.source.environ(agent.pid);
+    let session = host::herdr_session(env.get("HERDR_SESSION").cloned().unwrap_or_default());
+    // herdr's Claude integration reports the session id, which survives pane moves; the
+    // pane id inherited through the environment does not.
+    let by_session = queries
+        .get("herdr", &host::herdr_args(&session, &["agent", "list"]))
+        .and_then(|json| {
+            host::parse_herdr_panes(&json).into_iter().find(|p| {
+                p.agent_session
+                    .as_ref()
+                    .is_some_and(|s| s.value == agent.session_id)
+            })
+        });
+    let pane = match by_session {
+        Some(pane) => pane,
+        None => {
+            let id = env.get("HERDR_PANE_ID")?;
+            let json = queries.get("herdr", &host::herdr_args(&session, &["pane", "list"]))?;
+            host::parse_herdr_panes(&json)
+                .into_iter()
+                .find(|p| &p.pane_id == id)?
+        }
+    };
+    let workspaces = queries
+        .get("herdr", &host::herdr_args(&session, &["workspace", "list"]))
+        .map(|json| host::parse_herdr_workspaces(&json))
+        .unwrap_or_default();
+    Some(Pane {
+        backend: Backend::Herdr,
+        target: if session.is_empty() {
+            pane.pane_id.clone()
+        } else {
+            format!("{session}/{}", pane.pane_id)
+        },
+        title: workspaces
+            .get(&pane.workspace_id)
+            .cloned()
+            .unwrap_or_default(),
+        session,
+        tab: pane.tab_id,
+        id: pane.pane_id,
+        shell_pid: host.root,
+        sole,
+    })
+}
+
+/// The kitty window, through kitty's remote control socket.
+fn kitty<S: Source>(
+    host: &Host,
+    agent: &Agent,
+    sole: bool,
+    queries: &mut Queries<S>,
+) -> Option<Pane> {
+    let env = queries.source.environ(agent.pid);
+    let socket = env.get("KITTY_LISTEN_ON")?;
+    let id: u32 = env.get("KITTY_WINDOW_ID")?.parse().ok()?;
+    let listing = queries.get("kitty", &["@", "--to", socket, "ls"])?;
+    let window = host::parse_kitty_windows(&listing)
+        .into_iter()
+        .find(|w| w.id == id && w.pid == host.root)?;
+    Some(Pane {
+        backend: Backend::Kitty,
+        target: format!("kitty:{id}"),
+        session: socket.clone(),
+        title: window.tab_title,
+        tab: String::new(),
+        id: id.to_string(),
+        shell_pid: host.root,
+        sole,
+    })
+}
+
+/// The host's only window, through Hyprland. A terminal serving several windows from
+/// one process gives none: its pid cannot tell them apart.
+fn window<S: Source>(host: &Host, sole: bool, queries: &mut Queries<S>) -> Option<Pane> {
+    let windows: Vec<_> = host::parse_windows(&queries.get("hyprctl", &["clients", "-j"])?)
+        .into_iter()
+        .filter(|w| w.pid == i64::from(host.pid))
+        .collect();
+    let [window] = windows.as_slice() else {
+        return None;
+    };
+    Some(Pane {
+        backend: Backend::Window,
+        target: host.label(),
+        session: String::new(),
+        title: window.title.clone(),
+        tab: String::new(),
+        id: window.address.clone(),
+        shell_pid: host.root,
+        sole,
+    })
+}
+
+/// The tmux pane whose shell is `pid` or one of its ancestors. The session file's `tmux`
 /// field is tried first, and only trusted when that ancestry holds.
 pub fn resolve_pane(
     pid: u32,
     file: Option<&SessionFile>,
     panes: &[TmuxPane],
-    parents: &HashMap<u32, u32>,
+    processes: &HashMap<u32, Process>,
 ) -> Option<Pane> {
-    let mut chain = vec![pid];
-    while let Some(&parent) = parents.get(chain.last()?) {
-        if parent <= 1 || chain.contains(&parent) {
-            break;
-        }
-        chain.push(parent);
-    }
+    let chain = host::ancestry(pid, processes);
     let field_pane_id = file
         .and_then(|f| f.tmux.as_deref())
         .and_then(|tmux| tmux.rsplit_once('.'))
@@ -328,24 +522,18 @@ pub fn resolve_pane(
                 .iter()
                 .find_map(|ancestor| panes.iter().find(|p| p.pane_pid == *ancestor))
         })?;
-    let sole = found.pane_pid == pid
-        || (parents.get(&pid) == Some(&found.pane_pid)
-            && parents
-                .iter()
-                .filter(|&(_, parent)| *parent == found.pane_pid)
-                .count()
-                == 1);
     Some(Pane {
+        backend: Backend::Tmux,
         target: format!(
             "{}:{}.{}",
             found.session_name, found.window_index, found.pane_index
         ),
-        session_name: found.session_name.clone(),
-        window_index: found.window_index,
-        window_name: found.window_name.clone(),
-        pane_id: found.pane_id.clone(),
+        session: found.session_name.clone(),
+        title: found.window_name.clone(),
+        tab: found.window_id.clone(),
+        id: found.pane_id.clone(),
         shell_pid: found.pane_pid,
-        sole,
+        sole: host::sole(pid, found.pane_pid, processes),
     })
 }
 

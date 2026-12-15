@@ -18,13 +18,13 @@ Park a Claude Code session, close its pane, come back to the answer later.
 
 </div>
 
-claustro is a terminal UI for the Claude Code sessions running on this machine, most of them in tmux panes.
+claustro is a terminal UI for the Claude Code sessions running on this machine, in tmux, zellij or herdr panes, kitty or other terminal windows.
 It lists them with the last answer each one gave, keeps a saved list with your notes, and kills, jumps to or resumes sessions.
 
-- See every running session: busy or idle, directory, tmux pane, title, last prompt and last answer.
+- See every running session: busy or idle, directory, pane or window, title, last prompt and last answer.
 - Save a session with a note. The entry keeps enough to resume it after its process and pane are gone.
 - Park a session with one key: save it, kill Claude, close the pane.
-- Resume a parked session in a new tmux window, in its original directory.
+- Resume a parked session in a new tab of the multiplexer or kitty you run claustro in, in its original directory.
 
 ## Why?
 
@@ -43,24 +43,24 @@ claustro remembers both, shows the parked answer without opening the session, an
 cargo install --git https://github.com/shbernal/claustro
 ```
 
-It needs `claude` and, for panes, `tmux` on `PATH`.
+It needs `claude` on `PATH`, and the CLI of whatever hosts your sessions: `tmux`, `zellij`, `herdr`, `kitty` (with remote control on), or `hyprctl` for other terminal windows on Hyprland.
 It runs on Linux, macOS and Windows. Windows has no native tmux, so there claustro lists, saves and kills sessions, and prints the command to resume one.
 
 ## Quickstart
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/story/story-dark.svg"><img alt="Save with s, park with K, later resume with Enter" src="assets/story/story-light.svg"></picture>
 
-1. Run `claustro` inside tmux. The `Live` tab lists the running sessions, most recently active first.
+1. Run `claustro` inside tmux, zellij or herdr. The `Live` tab lists the running sessions, most recently active first.
 2. Select a session and press `s`, type a note, press `Enter`.
 3. Press `K` and confirm with `y`. Claude exits and its pane closes.
 4. Later, press `Tab` for the `Saved` tab. The detail panel shows your note and the last answer.
-5. Press `Enter` on the parked entry. It reopens in a new tmux window, in its original directory.
+5. Press `Enter` on the parked entry. It reopens in a new tab, in its original directory.
 
 ## Keys
 
 | Key | Tab | Action |
 | --- | --- | --- |
-| `Enter` | Live | Jump to the session's tmux pane |
+| `Enter` | Live | Jump to the session's pane or window |
 | `Enter` | Saved | Running: jump. Parked: resume in a new window. Gone: nothing to do |
 | `s` | Live | Save and write a note; on a saved session, show it in `Saved` |
 | `n` | both | Edit the note; `Ctrl-e` opens `$EDITOR` |
@@ -79,8 +79,11 @@ It runs on Linux, macOS and Windows. Windows has no native tmux, so there claust
 
 Kills ask for confirmation first.
 `X` and `K` close the pane only when it runs nothing but that Claude process; otherwise they kill Claude alone and say why.
+A terminal window is never closed.
 
-Outside tmux, `Enter` quits and prints the command to run instead: `tmux attach …` for a jump, `cd <dir> && claude --resume <id>` for a resume.
+`Enter` jumps in place to a pane of the multiplexer claustro runs in, and to a kitty or terminal window from anywhere.
+Outside any multiplexer, it quits and prints the command to run instead: `tmux attach …` or `zellij attach …` for a jump, `cd <dir> && claude --resume <id>` for a resume.
+Inside a different multiplexer, it shows the attach command and stays, so one multiplexer does not end up nested in the other.
 
 ## CLI
 
@@ -97,7 +100,7 @@ A session is a session id or unique prefix, a name or, for `save`, a pid.
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/how-it-works-dark.svg"><img align="right" width="160" alt="A monk reading a ledger, quill set aside" src="assets/spots/how-it-works-light.svg"></picture>
 
 `claude agents --json` decides which sessions are alive.
-claustro joins each one with its per-process file in `~/.claude/sessions/`, its tmux pane and the tail of its transcript.
+claustro joins each one with its per-process file in `~/.claude/sessions/`, the pane or window it runs in and the tail of its transcript.
 It reads `~/.claude/` and never writes to it.
 The saved list lives in `$XDG_DATA_HOME/claustro/saved.json` (default `~/.local/share`, on macOS too), `%APPDATA%\claustro\saved.json` on Windows, or `CLAUSTRO_DATA_DIR`.
 
@@ -106,16 +109,16 @@ flowchart LR
     agents["claude agents --json"]
     sessions["~/.claude/sessions/&lt;pid&gt;.json"]
     transcript["transcript tail"]
-    tmux["tmux panes"]
+    hosts["tmux, zellij, herdr, kitty, Hyprland"]
     claustro(["claustro"])
     saved[("saved.json")]
 
     agents --> claustro
     sessions -. read-only .-> claustro
     transcript -. read-only .-> claustro
-    tmux --> claustro
+    hosts --> claustro
     claustro <--> saved
-    claustro -- "jump, kill, resume" --> tmux
+    claustro -- "jump, kill, resume" --> hosts
 ```
 
 Those Claude Code files are undocumented internals.

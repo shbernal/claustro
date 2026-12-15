@@ -36,6 +36,7 @@ fn live(id: &str, name: &str) -> LiveSession {
         started_at: ts(1_790_000_000),
         active_at: ts(1_790_000_000),
         version: None,
+        host: None,
         pane: None,
         transcript: Some(Transcript {
             title: Some("A title".to_owned()),

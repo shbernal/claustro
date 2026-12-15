@@ -11,9 +11,9 @@ fn by_name<'a>(sessions: &'a [live::LiveSession], name: &str) -> &'a live::LiveS
 fn pane_from_the_session_file_field() {
     let sessions = live::load(&Fixture { tmux: true }).unwrap();
     let pane = by_name(&sessions, "alpha-01").pane.as_ref().unwrap();
-    assert_eq!(pane.pane_id, "%1");
+    assert_eq!(pane.id, "%1");
     assert_eq!(pane.target, "work:1.1");
-    assert_eq!(pane.window_name, "alpha");
+    assert_eq!(pane.title, "alpha");
     assert!(pane.sole);
 }
 
@@ -21,7 +21,7 @@ fn pane_from_the_session_file_field() {
 fn pane_by_pid_walk() {
     let sessions = live::load(&Fixture { tmux: true }).unwrap();
     let pane = by_name(&sessions, "bravo-02").pane.as_ref().unwrap();
-    assert_eq!(pane.pane_id, "%2");
+    assert_eq!(pane.id, "%2");
     assert_eq!(pane.shell_pid, 20);
     // Claude runs under an intermediate process, not straight under the shell.
     assert!(!pane.sole);
@@ -31,7 +31,7 @@ fn pane_by_pid_walk() {
 fn a_wrong_field_loses_to_the_pid_walk() {
     let sessions = live::load(&Fixture { tmux: true }).unwrap();
     let pane = by_name(&sessions, "echo-05").pane.as_ref().unwrap();
-    assert_eq!(pane.pane_id, "%5");
+    assert_eq!(pane.id, "%5");
     // The pane's shell runs another process besides Claude.
     assert!(!pane.sole);
 }
@@ -105,8 +105,8 @@ fn sorted_by_activity() {
 }
 
 #[test]
-fn reads_parents_from_the_process_table() {
-    let parents = live::Source::parents(&live::Machine::default());
+fn reads_the_process_table() {
+    let processes = live::Source::processes(&live::Machine::default());
     let me = std::process::id();
-    assert!(parents.contains_key(&me));
+    assert!(processes.contains_key(&me));
 }

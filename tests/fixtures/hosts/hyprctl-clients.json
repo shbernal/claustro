@@ -1,0 +1,5 @@
+[
+  {"address": "0x5a1", "pid": 80, "class": "Alacritty", "title": "✳ Claude Code"},
+  {"address": "0x5b1", "pid": 90, "class": "com.mitchellh.ghostty", "title": "one"},
+  {"address": "0x5b2", "pid": 90, "class": "com.mitchellh.ghostty", "title": "two"}
+]

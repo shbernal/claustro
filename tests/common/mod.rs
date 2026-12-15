@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use claustro::live::{self, Agent, SessionFile, Source, TmuxPane};
+use claustro::host::Process;
+use claustro::live::{self, Agent, SessionFile, Source};
 use claustro::transcript::{self, Transcript};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
@@ -19,25 +20,32 @@ impl Source for Fixture {
     fn session_file(&self, pid: u32) -> Option<SessionFile> {
         live::read_session_file(&dir().join("sessions"), pid)
     }
-    fn panes(&self) -> Vec<TmuxPane> {
-        if !self.tmux {
-            return Vec::new();
-        }
-        live::parse_panes(&std::fs::read_to_string(dir().join("panes.txt")).unwrap())
+    fn processes(&self) -> HashMap<u32, Process> {
+        processes(&std::fs::read_to_string(dir().join("processes.txt")).unwrap())
     }
-    fn parents(&self) -> HashMap<u32, u32> {
-        std::fs::read_to_string(dir().join("parents.txt"))
-            .unwrap()
-            .lines()
-            .map(|line| {
-                let (pid, ppid) = line.split_once(' ').unwrap();
-                (pid.parse().unwrap(), ppid.parse().unwrap())
-            })
-            .collect()
+    fn environ(&self, _pid: u32) -> HashMap<String, String> {
+        HashMap::new()
+    }
+    fn query(&self, program: &str, _args: &[&str]) -> Option<String> {
+        (program == "tmux" && self.tmux)
+            .then(|| std::fs::read_to_string(dir().join("panes.txt")).unwrap())
     }
     fn transcript(&self, session_id: &str) -> Option<Transcript> {
         transcript::find(&dir().join("projects"), session_id).map(|path| transcript::read(&path))
     }
+}
+
+/// Lines of `<pid> <ppid> <name>`.
+pub fn processes(text: &str) -> HashMap<u32, Process> {
+    text.lines()
+        .map(|line| {
+            let mut fields = line.splitn(3, ' ');
+            let pid = fields.next().unwrap().parse().unwrap();
+            let parent = fields.next().unwrap().parse().ok();
+            let name = fields.next().unwrap_or_default().to_owned();
+            (pid, Process { parent, name })
+        })
+        .collect()
 }
 
 pub fn dir() -> PathBuf {

@@ -1,0 +1,25 @@
+3 1 zellij
+30 3 bash
+300 30 claude
+4 1 herdr
+40 4 bash
+400 40 claude
+120 4 bash
+1200 120 claude
+1201 120 cargo
+7 1 kitty
+70 7 zsh
+700 70 claude
+80 1 alacritty
+81 80 bash
+800 81 claude
+90 1 ghostty
+91 90 bash
+900 91 claude
+100 1 code
+101 100 bash
+1000 101 claude
+11 1 tmux: server
+111 11 bash
+1100 111 claude
+1300 1 claude

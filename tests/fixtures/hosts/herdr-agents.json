@@ -1,0 +1,1 @@
+{"id":"cli:agent:list","result":{"agents":[{"agent":"claude","agent_session":{"agent":"claude","kind":"id","source":"herdr:claude","value":"22222222-0000-4000-8000-000000000002"},"agent_status":"idle","cwd":"/tmp/herdr","focused":false,"pane_id":"w2:p3","tab_id":"w2:t1","terminal_title":"✳ Claude Code","workspace_id":"w2"}],"type":"agent_list"}}

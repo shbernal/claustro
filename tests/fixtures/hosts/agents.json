@@ -1,0 +1,11 @@
+[
+  {"pid": 300, "cwd": "/tmp/zellij", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "11111111-0000-4000-8000-000000000001", "name": "zellij-01", "status": "idle"},
+  {"pid": 400, "cwd": "/tmp/herdr", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "22222222-0000-4000-8000-000000000002", "name": "herdr-02", "status": "idle"},
+  {"pid": 1200, "cwd": "/tmp", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "33333333-0000-4000-8000-000000000003", "name": "herdr-03", "status": "idle"},
+  {"pid": 700, "cwd": "/tmp/kitty", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "44444444-0000-4000-8000-000000000004", "name": "kitty-04", "status": "idle"},
+  {"pid": 800, "cwd": "/tmp/alacritty", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "55555555-0000-4000-8000-000000000005", "name": "alacritty-05", "status": "idle"},
+  {"pid": 900, "cwd": "/tmp/ghostty", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "66666666-0000-4000-8000-000000000006", "name": "ghostty-06", "status": "idle"},
+  {"pid": 1000, "cwd": "/tmp/code", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "77777777-0000-4000-8000-000000000007", "name": "code-07", "status": "idle"},
+  {"pid": 1100, "cwd": "/tmp/nested", "kind": "interactive", "startedAt": 1790000000000, "sessionId": "88888888-0000-4000-8000-000000000008", "name": "nested-08", "status": "idle"},
+  {"pid": 1300, "cwd": "/tmp/bg", "kind": "background", "startedAt": 1790000000000, "sessionId": "99999999-0000-4000-8000-000000000009", "name": "bg-09", "status": "busy"}
+]

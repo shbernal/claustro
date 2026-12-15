@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use claustro::actions::{self, Outcome, Runner, Signal};
+use claustro::host::{Backend, Here};
 use claustro::live::Pane;
 use common::Fixture;
 
@@ -14,7 +15,7 @@ const ECHO: &str = "eeeeeeee-0000-4000-8000-000000000005";
 
 /// Records every call. A signalled process dies after `dies_after` liveness checks.
 struct Fake {
-    in_tmux: bool,
+    here: Here,
     dies_after: Option<usize>,
     checks: Cell<usize>,
     /// What `tmux list-panes` reports.
@@ -24,8 +25,16 @@ struct Fake {
 
 impl Fake {
     fn new(in_tmux: bool) -> Self {
+        Self::at(if in_tmux { Some(Backend::Tmux) } else { None }, "")
+    }
+
+    fn at(backend: Option<Backend>, session: &str) -> Self {
         Self {
-            in_tmux,
+            here: Here {
+                backend,
+                session: session.to_owned(),
+                workspace: "w1".to_owned(),
+            },
             dies_after: Some(2),
             checks: Cell::new(0),
             panes: "%1\n%2\n",
@@ -39,15 +48,21 @@ impl Fake {
 }
 
 impl Runner for Fake {
-    fn tmux(&self, args: &[&str]) -> anyhow::Result<String> {
+    fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String> {
         self.log
             .borrow_mut()
-            .push(format!("tmux {}", args.join(" ")));
-        Ok(match args[0] {
-            "new-window" => "%9\n".to_owned(),
-            "list-panes" => self.panes.to_owned(),
-            _ => String::new(),
-        })
+            .push(format!("{program} {}", args.join(" ")));
+        Ok(
+            match (program, args.iter().find(|a| !a.starts_with('-')).copied()) {
+                ("tmux", Some("new-window")) => "%9\n".to_owned(),
+                ("tmux", Some("list-panes")) => self.panes.to_owned(),
+                ("herdr", _) if args.contains(&"create") => {
+                    r#"{"result":{"tab":{"tab_id":"w1:t4"},"root_pane":{"pane_id":"w1:p7"}}}"#
+                        .to_owned()
+                }
+                _ => String::new(),
+            },
+        )
     }
     fn signal(&self, pid: u32, signal: Signal) -> anyhow::Result<()> {
         self.log.borrow_mut().push(format!("{signal:?} {pid}"));
@@ -60,18 +75,19 @@ impl Runner for Fake {
     fn sleep(&self, _duration: Duration) {
         self.log.borrow_mut().push("sleep".to_owned());
     }
-    fn in_tmux(&self) -> bool {
-        self.in_tmux
+    fn here(&self) -> Here {
+        self.here.clone()
     }
 }
 
 fn pane() -> Pane {
     Pane {
+        backend: Backend::Tmux,
         target: "work:1.1".to_owned(),
-        session_name: "work".to_owned(),
-        window_index: 1,
-        window_name: "alpha".to_owned(),
-        pane_id: "%1".to_owned(),
+        session: "work".to_owned(),
+        title: "alpha".to_owned(),
+        tab: "@1".to_owned(),
+        id: "%1".to_owned(),
         shell_pid: 10,
         sole: true,
     }
@@ -159,7 +175,7 @@ fn refuses_a_reused_or_dead_pid() {
 #[test]
 fn kills_the_process_then_its_pane() {
     let fake = Fake::new(true);
-    actions::kill_with_pane(&fake, &Fixture { tmux: true }, 100, ALPHA, "%1").unwrap();
+    actions::kill_with_pane(&fake, &Fixture { tmux: true }, 100, ALPHA, &pane()).unwrap();
     assert_eq!(
         fake.log(),
         [
@@ -178,18 +194,27 @@ fn a_pane_that_closed_with_claude_is_not_killed_again() {
         panes: "%2\n",
         ..Fake::new(true)
     };
-    actions::kill_with_pane(&fake, &Fixture { tmux: true }, 100, ALPHA, "%1").unwrap();
+    actions::kill_with_pane(&fake, &Fixture { tmux: true }, 100, ALPHA, &pane()).unwrap();
     assert!(!fake.log().iter().any(|l| l.contains("kill-pane")));
 }
 
 #[test]
 fn refuses_a_pane_that_is_not_the_resolved_one_or_not_sole() {
     let fake = Fake::new(true);
+    let other = Pane {
+        id: "%2".to_owned(),
+        ..pane()
+    };
     let error =
-        actions::kill_with_pane(&fake, &Fixture { tmux: true }, 100, ALPHA, "%2").unwrap_err();
+        actions::kill_with_pane(&fake, &Fixture { tmux: true }, 100, ALPHA, &other).unwrap_err();
     assert!(error.to_string().contains("no longer in pane"), "{error}");
+    let echo = Pane {
+        id: "%5".to_owned(),
+        session: "work".to_owned(),
+        ..pane()
+    };
     let error =
-        actions::kill_with_pane(&fake, &Fixture { tmux: true }, 500, ECHO, "%5").unwrap_err();
+        actions::kill_with_pane(&fake, &Fixture { tmux: true }, 500, ECHO, &echo).unwrap_err();
     assert!(error.to_string().contains("other processes"), "{error}");
     assert!(fake.log().is_empty());
 }
@@ -217,4 +242,106 @@ fn the_system_runner_terminates_a_real_process() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(dead, "pid {pid} survived SIGTERM");
+}
+
+fn zellij_pane() -> Pane {
+    Pane {
+        backend: Backend::Zellij,
+        target: "work:2.3".to_owned(),
+        session: "work".to_owned(),
+        title: "api".to_owned(),
+        tab: "4".to_owned(),
+        id: "terminal_3".to_owned(),
+        shell_pid: 30,
+        sole: true,
+    }
+}
+
+#[test]
+fn jumps_within_zellij_across_tabs_and_sessions() {
+    let fake = Fake::at(Some(Backend::Zellij), "work");
+    actions::jump(&fake, &zellij_pane()).unwrap();
+    assert_eq!(
+        fake.log(),
+        [
+            "zellij action go-to-tab-by-id 4",
+            "zellij action focus-pane-id terminal_3"
+        ]
+    );
+    let fake = Fake::at(Some(Backend::Zellij), "other");
+    actions::jump(&fake, &zellij_pane()).unwrap();
+    assert_eq!(
+        fake.log(),
+        ["zellij action switch-session work --pane-id terminal_3"]
+    );
+}
+
+#[test]
+fn attaching_is_printed_outside_and_only_shown_inside_another_multiplexer() {
+    let outside = actions::jump(&Fake::at(None, ""), &zellij_pane()).unwrap();
+    assert_eq!(outside, Outcome::Exit("zellij attach work".to_owned()));
+    let fake = Fake::new(true);
+    let inside = actions::jump(&fake, &zellij_pane()).unwrap();
+    assert!(
+        matches!(&inside, Outcome::Done(text) if text.contains("from another terminal: zellij attach work")),
+        "{inside:?}"
+    );
+    assert!(fake.log().is_empty());
+}
+
+#[test]
+fn jumps_to_a_kitty_or_terminal_window_from_anywhere() {
+    let fake = Fake::new(true);
+    let kitty = Pane {
+        backend: Backend::Kitty,
+        session: "unix:/tmp/kitty-7".to_owned(),
+        id: "7".to_owned(),
+        ..zellij_pane()
+    };
+    actions::jump(&fake, &kitty).unwrap();
+    let window = Pane {
+        backend: Backend::Window,
+        session: String::new(),
+        id: "0x5a1".to_owned(),
+        ..zellij_pane()
+    };
+    actions::jump(&fake, &window).unwrap();
+    assert_eq!(
+        fake.log(),
+        [
+            "kitty @ --to unix:/tmp/kitty-7 focus-window --match id:7",
+            "hyprctl dispatch focuswindow address:0x5a1"
+        ]
+    );
+}
+
+#[test]
+fn resumes_in_a_new_zellij_herdr_or_kitty_tab() {
+    let cwd = Path::new("/tmp/project");
+    let zellij = Fake::at(Some(Backend::Zellij), "work");
+    actions::resume(&zellij, ALPHA, "alpha-01", cwd).unwrap();
+    let herdr = Fake::at(Some(Backend::Herdr), "");
+    actions::resume(&herdr, ALPHA, "alpha-01", cwd).unwrap();
+    let kitty = Fake::at(Some(Backend::Kitty), "unix:/tmp/kitty-7");
+    actions::resume(&kitty, ALPHA, "alpha-01", cwd).unwrap();
+    assert_eq!(
+        zellij.log(),
+        [format!(
+            "zellij action new-tab -n alpha-01 -c /tmp/project -- claude --resume {ALPHA}"
+        )]
+    );
+    assert_eq!(
+        herdr.log(),
+        [
+            "herdr tab create --cwd /tmp/project --label alpha-01 --workspace w1".to_owned(),
+            format!("herdr pane run w1:p7 claude --resume {ALPHA}"),
+            "herdr tab focus w1:t4".to_owned(),
+        ]
+    );
+    assert_eq!(
+        kitty.log(),
+        [format!(
+            "kitty @ --to unix:/tmp/kitty-7 launch --type=tab --cwd /tmp/project --tab-title alpha-01 claude --resume {ALPHA}"
+        )]
+    );
 }

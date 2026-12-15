@@ -272,7 +272,7 @@ fn enter_jumps_to_the_pane() {
     let mut app = app();
     select(&mut app, "alpha-01");
     assert!(
-        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Jump(pane)) if pane.pane_id == "%1")
+        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Jump(pane)) if pane.id == "%1")
     );
     select(&mut app, "charlie-03");
     assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
@@ -281,7 +281,7 @@ fn enter_jumps_to_the_pane() {
             .as_ref()
             .unwrap()
             .text
-            .contains("not in a tmux pane")
+            .contains("nothing to jump to")
     );
 }
 
@@ -346,7 +346,7 @@ fn kills_after_confirmation() {
         Effect::Act(Action::KillWithPane {
             pid: 100,
             session_id: "aaaaaaaa-0000-4000-8000-000000000001".to_owned(),
-            pane_id: "%1".to_owned(),
+            pane: app.selected_live().unwrap().pane.clone().unwrap(),
         })
     );
 }
