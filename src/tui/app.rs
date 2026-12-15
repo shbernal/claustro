@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::actions::Outcome;
+use crate::host::Backend;
 use crate::live::{LiveSession, Pane, Status};
 use crate::saved::{self, SavedView, State, Store};
 use crate::transcript::Transcript;
@@ -64,7 +65,7 @@ pub enum Action {
     KillWithPane {
         pid: u32,
         session_id: String,
-        pane_id: String,
+        pane: Pane,
     },
 }
 
@@ -93,11 +94,11 @@ pub enum Overlay {
 
 /// Every key binding: keys, the tabs where they work, what they do. Shown by `?`.
 pub const KEYS: &[(&str, &str, &str)] = &[
-    ("enter", "live", "jump to the session's tmux pane"),
+    ("enter", "live", "jump to the session's pane or window"),
     (
         "enter",
         "saved",
-        "running: jump; parked: resume in a new window",
+        "running: jump; parked: resume in a new tab",
     ),
     ("s", "live", "save with a note; if saved, show it in Saved"),
     ("n", "both", "edit the note; ctrl-e there opens $EDITOR"),
@@ -493,8 +494,9 @@ impl App {
                     Some(pane) => Effect::Act(Action::Jump(pane.clone())),
                     None => {
                         self.notice = Some(Notice::error(format!(
-                            "{} is not in a tmux pane; nothing to jump to",
-                            session.name
+                            "{} runs in {}; nothing to jump to",
+                            session.name,
+                            session.host.as_deref().unwrap_or("no known terminal")
                         )));
                         Effect::None
                     }
@@ -510,8 +512,12 @@ impl App {
                         Some(pane) => Effect::Act(Action::Jump(pane)),
                         None => {
                             self.notice = Some(Notice::error(format!(
-                                "{} runs outside tmux; nothing to jump to",
-                                entry.name
+                                "{} runs in {}; nothing to jump to",
+                                entry.name,
+                                view.live
+                                    .as_ref()
+                                    .and_then(|l| l.host.as_deref())
+                                    .unwrap_or("no known terminal")
                             )));
                             Effect::None
                         }
@@ -638,13 +644,20 @@ impl App {
                 kill,
                 format!("Kill {name} (pid {})? Its pane stays.", session.pid),
             ),
-            (Some(pane), true) if pane.sole => (
+            (Some(pane), true) if pane.closable() => (
                 Action::KillWithPane {
                     pid: session.pid,
                     session_id: session.session_id.clone(),
-                    pane_id: pane.pane_id.clone(),
+                    pane: pane.clone(),
                 },
                 format!("Kill {name} and close its pane {}?", pane.target),
+            ),
+            (Some(pane), true) if pane.backend == Backend::Window => (
+                kill,
+                format!(
+                    "Its {} window stays. Kill only {name} (pid {})?",
+                    pane.target, session.pid
+                ),
             ),
             (Some(pane), true) => (
                 kill,
@@ -656,7 +669,7 @@ impl App {
             (None, true) => (
                 kill,
                 format!(
-                    "{name} is not in a tmux pane. Kill it (pid {})?",
+                    "{name} is not in a pane claustro can close. Kill it (pid {})?",
                     session.pid
                 ),
             ),

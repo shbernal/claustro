@@ -104,7 +104,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     "{status:<7} {mark} {:<24}  {:<36}  {:<10}  {}\n",
                     session.name,
                     live::tilde(&session.cwd),
-                    session.pane.as_ref().map_or("-", |p| p.target.as_str()),
+                    session.place(),
                     session.title().unwrap_or("")
                 );
             }

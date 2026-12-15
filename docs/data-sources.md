@@ -1,7 +1,7 @@
 # Data sources
 
-What claustro reads from Claude Code and tmux, and how it joins them.
-Checked against Claude Code 2.1.286 and tmux 3.7c.
+What claustro reads from Claude Code and the programs hosting it, and how it joins them.
+Checked against Claude Code 2.1.286; each host below names the version it was checked against.
 
 None of the Claude Code files are documented interfaces.
 When a Claude Code update breaks claustro, start here: compare each format below with what the new version writes.
@@ -61,7 +61,33 @@ The TUI caches summaries by path, size and mtime.
 
 A saved session counts as parked while its transcript exists, and gone once it does not.
 
-## tmux
+## Hosts
+
+The program a Claude process runs under. Code: `src/host.rs`, located in `src/live.rs`, driven in `src/actions.rs`.
+
+Walk the Claude pid's ancestors through the process table (`sysinfo`: `/proc` on Linux, `libproc` on macOS); the nearest ancestor whose process name claustro knows is the host.
+Names compare without case or `.exe`: `tmux: server`, `zellij`, `herdr`, `kitty`, terminal emulators (`alacritty`, `foot`, `ghostty`, …), editors (`code`, `zed`, `nvim`, …), `sshd`.
+The host's child on that walk is the pane's or window's own process.
+A session with no known host shows `-`; an editor or ssh host is shown but cannot be jumped to.
+
+The nearest host wins because environment variables leak: a tmux server started from a zellij pane passes `ZELLIJ_*` on to every tmux pane.
+
+A pane is sole, so `X` and `K` may close it, when its own process is Claude (a tab opened by resume), or when Claude is the only child of it.
+
+Where claustro itself runs is found the same way, from its own pid and environment.
+It decides how `Enter` acts:
+
+- Jump to a multiplexer pane: in place when claustro runs in the same multiplexer.
+  Outside any multiplexer, claustro quits and prints the attach command.
+  Inside another one, it shows that command and stays, so one multiplexer does not nest in the other.
+- Jump to a kitty or terminal window: from anywhere.
+- Resume: in a new tab of claustro's own multiplexer or kitty; elsewhere, quit and print `cd <dir> && claude --resume <id>`.
+
+`claude --resume <sessionId>` finds the transcript from any directory (checked on 2.1.337), so a parked session whose directory is gone resumes from `$HOME`.
+
+### tmux
+
+Checked against tmux 3.7c.
 
 ```
 tmux list-panes -a -F '#{session_name}\t#{window_id}\t#{window_index}\t#{window_name}\t#{pane_index}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}'
@@ -70,33 +96,75 @@ tmux list-panes -a -F '#{session_name}\t#{window_id}\t#{window_index}\t#{window_
 The separators must be real tab characters; tmux 3.7c prints a literal `\t` as two characters.
 No tmux server means no panes, which is a normal state.
 
-### Resolving a session's pane
-
-1. Walk the Claude pid's ancestors through the process table (`sysinfo`: `/proc` on Linux, `libproc` on macOS).
-2. The pane named by the session file's `tmux` field wins, but only if its `pane_pid` is the Claude pid or one of those ancestors.
-3. Otherwise, the first ancestor that is some pane's `pane_pid`.
-
-A pane is sole, so `X` and `K` may close it, when `pane_pid` is the Claude process itself (a window opened by resume), or when Claude is the only child of the pane's shell.
-Usually Claude's parent is the pane's shell and `pane_current_command` is `claude`.
-
-The pane target shown is `<session_name>:<window_index>.<pane_index>`. Actions address panes by their `%id`, which tmux never reuses within a server.
-
-### Commands claustro runs
+The pane named by the session file's `tmux` field wins, but only if its `pane_pid` is the Claude pid or one of its ancestors; otherwise, the first ancestor that is some pane's `pane_pid`.
+The target shown is `<session_name>:<window_index>.<pane_index>`. Actions address panes by their `%id`, which tmux never reuses within a server.
+tmux finds the server and client through `$TMUX`, so claustro running inside another tmux server acts on that server.
 
 | Action | Command |
 | --- | --- |
 | Jump | `tmux switch-client -t <pane_id>` |
+| Attach from outside | `tmux attach -t <session> \; select-window -t <pane_id> \; select-pane -t <pane_id>` |
 | Resume | `tmux new-window -P -F '#{pane_id}' -c <cwd> -n <name> 'claude --resume <sessionId>'`, then `switch-client` to it |
-| Close a pane | `tmux kill-pane -t <pane_id>`, skipped if the pane already closed with Claude |
+| Close a pane | `tmux kill-pane -t <pane_id>` |
 | Check a pane still exists | `tmux list-panes -a -F '#{pane_id}'` (`display -p -t` on a dead pane exits 0) |
 
-`claude --resume <sessionId>` finds the transcript from any directory (checked on 2.1.337), so a parked session whose directory is gone resumes from `$HOME`.
+### zellij
 
-tmux finds the server and client through `$TMUX`, so claustro running inside another tmux server acts on that server.
+Checked against zellij 0.46.1.
+Its pane listing has no pids, so the pane comes from Claude's environment: `ZELLIJ_SESSION_NAME` and `ZELLIJ_PANE_ID` (a number).
+`zellij -s <session> action list-panes -t -j` confirms the pane exists and gives `tab_id`, `tab_position` and `tab_name`; entries with `is_plugin: true` are skipped.
+The target shown is `<session>:<tab_position + 1>.<id>`; actions address the pane as `terminal_<id>`.
+
+| Action | Command |
+| --- | --- |
+| Jump, same session | `zellij action go-to-tab-by-id <tab_id>`, then `focus-pane-id terminal_<id>` (`focus-pane-id` alone stays in the current tab) |
+| Jump, other session | `zellij action switch-session <session> --pane-id terminal_<id>` |
+| Attach from outside | `zellij attach <session>` |
+| Resume | `zellij action new-tab -n <name> -c <cwd> -- claude --resume <sessionId>` |
+| Close a pane | `zellij -s <session> action close-pane -p terminal_<id>` |
+
+A session without an attached client does not create tabs.
+
+### herdr
+
+Checked against herdr 0.9.5. Every command takes `--session <name>` except for the default session.
+Claude's environment gives `HERDR_SESSION` and `HERDR_PANE_ID` (`w1:p2`).
+`herdr agent list` is tried first: with herdr's Claude integration installed, each Claude pane carries `agent_session.value`, the Claude session id, which survives moving the pane to another workspace (the move changes the pane id).
+Otherwise the environment's pane id is looked up in `herdr pane list`.
+`herdr workspace list` gives the workspace label shown as the title.
+
+| Action | Command |
+| --- | --- |
+| Jump, same session | `herdr agent focus <pane_id>`; for a pane herdr does not see as an agent, `herdr tab focus <tab_id>` |
+| Attach from outside | `herdr session attach <session>`, or `herdr` for the default session |
+| Resume | `herdr tab create --cwd <cwd> --label <name> --workspace <claustro's workspace>`, then `herdr pane run <root_pane.pane_id> 'claude --resume <sessionId>'` and `herdr tab focus <tab.tab_id>` |
+| Close a pane | `herdr pane close <pane_id>` |
+| Check a pane still exists | `herdr pane get <pane_id>` |
+
+herdr's TUI takes keys in a navigation mode of its own; test by its CLI, not by sending keys to its client.
+
+### kitty
+
+Driven through its remote control socket: Claude's environment gives `KITTY_LISTEN_ON` (set when `listen_on` is configured) and `KITTY_WINDOW_ID`; kitty needs `allow_remote_control` for commands from outside its windows.
+`kitty @ --to <socket> ls` confirms the window, whose `pid` must be the host's child, and gives its tab title.
+The target shown is `kitty:<window id>`.
+Without a socket, a kitty window falls back to the window manager, like any terminal.
+
+| Action | Command |
+| --- | --- |
+| Jump | `kitty @ --to <socket> focus-window --match id:<id>` |
+| Resume | `kitty @ --to <socket> launch --type=tab --cwd <cwd> --tab-title <name> claude --resume <sessionId>` |
+| Close a window | `kitty @ --to <socket> close-window --match id:<id>` |
+
+### Terminal windows (Hyprland)
+
+`hyprctl clients -j` lists windows with the `pid` of their process.
+A terminal whose process owns exactly one window gets that window; one process serving several windows (kitty, ghostty) cannot be told apart by pid, and gets none.
+Jump is `hyprctl dispatch focuswindow address:<address>`. A window is never closed: that would close the terminal.
 
 ## Killing
 
 Before any kill, claustro re-runs `claude agents --json` and refuses unless the pid still belongs to the same `sessionId`.
-`X` and `K` also refuse unless the freshly resolved pane is the one shown and is still sole.
+`X` and `K` also refuse unless the freshly resolved pane is the one shown and is still sole, and skip closing a pane that already closed with Claude.
 The kill is `SIGTERM`, then `SIGKILL` after 3 s if the process is still alive (not counting zombies).
 Windows has no `SIGTERM`, so there the first signal already terminates the process.

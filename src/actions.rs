@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 
+use crate::host::{self, Backend, Here};
 use crate::live::{self, LiveSession, Pane, Source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,29 +17,29 @@ pub enum Signal {
 }
 
 pub trait Runner {
-    /// Runs tmux and returns its stdout.
-    fn tmux(&self, args: &[&str]) -> anyhow::Result<String>;
+    /// Runs `program` and returns its stdout; a failing exit is an error.
+    fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String>;
     fn signal(&self, pid: u32, signal: Signal) -> anyhow::Result<()>;
     /// The process exists and is not a zombie.
     fn alive(&self, pid: u32) -> bool;
     fn sleep(&self, duration: Duration);
-    /// claustro runs inside a tmux client.
-    fn in_tmux(&self) -> bool;
+    /// Where claustro runs.
+    fn here(&self) -> Here;
 }
 
 /// This machine.
 pub struct System;
 
 impl Runner for System {
-    fn tmux(&self, args: &[&str]) -> anyhow::Result<String> {
-        let output = Command::new("tmux")
+    fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String> {
+        let output = Command::new(program)
             .args(args)
             .output()
-            .context("running tmux")?;
+            .with_context(|| format!("running {program}"))?;
         if !output.status.success() {
             bail!(
-                "tmux {}: {}",
-                args.first().unwrap_or(&""),
+                "{program} {}: {}",
+                args.join(" "),
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
@@ -46,7 +47,7 @@ impl Runner for System {
     }
 
     fn signal(&self, pid: u32, signal: Signal) -> anyhow::Result<()> {
-        let system = crate::live::processes(Some(pid));
+        let system = crate::live::processes(Some(pid), false);
         let Some(process) = system
             .as_ref()
             .and_then(|s| s.process(sysinfo::Pid::from_u32(pid)))
@@ -68,7 +69,7 @@ impl Runner for System {
 
     fn alive(&self, pid: u32) -> bool {
         // A zombie is dead for our purpose.
-        crate::live::processes(Some(pid))
+        crate::live::processes(Some(pid), false)
             .as_ref()
             .and_then(|s| s.process(sysinfo::Pid::from_u32(pid)))
             .is_some_and(|p| {
@@ -83,8 +84,10 @@ impl Runner for System {
         std::thread::sleep(duration);
     }
 
-    fn in_tmux(&self) -> bool {
-        std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
+    fn here(&self) -> Here {
+        Here::find(&live::Source::processes(&live::Machine::default()), |key| {
+            std::env::var(key).ok()
+        })
     }
 }
 
@@ -101,51 +104,194 @@ pub enum Outcome {
 pub const GRACE: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
 
+/// Brings the pane to the front: in place when claustro runs in the same multiplexer,
+/// through the window manager or kitty from anywhere, else by printing the command that
+/// attaches to it.
 pub fn jump(runner: &impl Runner, pane: &Pane) -> anyhow::Result<Outcome> {
-    if runner.in_tmux() {
-        runner.tmux(&["switch-client", "-t", &pane.pane_id])?;
-        return Ok(Outcome::Done(format!("jumped to {}", pane.target)));
+    let here = runner.here();
+    let jumped = Outcome::Done(format!("jumped to {}", pane.target));
+    let (session, id) = (pane.session.as_str(), pane.id.as_str());
+    match pane.backend {
+        Backend::Tmux if here.is(Backend::Tmux) => {
+            runner.run("tmux", &["switch-client", "-t", id])?;
+        }
+        Backend::Tmux => {
+            return Ok(attach(
+                &here,
+                pane,
+                format!(
+                    "tmux attach -t {} \\; select-window -t {id} \\; select-pane -t {id}",
+                    shell_quote(session)
+                ),
+            ));
+        }
+        Backend::Zellij if here.is(Backend::Zellij) && here.session == session => {
+            // `focus-pane-id` does not leave the current tab by itself.
+            if !pane.tab.is_empty() {
+                runner.run("zellij", &["action", "go-to-tab-by-id", &pane.tab])?;
+            }
+            runner.run("zellij", &["action", "focus-pane-id", id])?;
+        }
+        Backend::Zellij if here.is(Backend::Zellij) => {
+            runner.run(
+                "zellij",
+                &["action", "switch-session", session, "--pane-id", id],
+            )?;
+        }
+        Backend::Zellij => {
+            return Ok(attach(
+                &here,
+                pane,
+                format!("zellij attach {}", shell_quote(session)),
+            ));
+        }
+        Backend::Herdr if here.is(Backend::Herdr) && here.session == session => {
+            // `agent focus` takes a pane herdr sees as an agent; any other gets its tab.
+            if runner
+                .run("herdr", &host::herdr_args(session, &["agent", "focus", id]))
+                .is_err()
+            {
+                runner.run(
+                    "herdr",
+                    &host::herdr_args(session, &["tab", "focus", &pane.tab]),
+                )?;
+            }
+        }
+        Backend::Herdr => {
+            let command = if session.is_empty() {
+                "herdr".to_owned()
+            } else {
+                format!("herdr session attach {}", shell_quote(session))
+            };
+            return Ok(attach(&here, pane, command));
+        }
+        Backend::Kitty => {
+            let window = format!("id:{id}");
+            runner.run(
+                "kitty",
+                &["@", "--to", session, "focus-window", "--match", &window],
+            )?;
+        }
+        Backend::Window => {
+            let window = format!("address:{id}");
+            runner.run("hyprctl", &["dispatch", "focuswindow", &window])?;
+        }
     }
-    Ok(Outcome::Exit(format!(
-        "tmux attach -t {} \\; select-window -t {id} \\; select-pane -t {id}",
-        shell_quote(&pane.session_name),
-        id = pane.pane_id
-    )))
+    Ok(jumped)
 }
 
-/// Opens `claude --resume` in a new tmux window in `cwd`, named `name`, and switches to it.
+/// Outside any multiplexer, leave and print `command`. Inside another one, stay: running
+/// it there would nest one multiplexer in the other.
+fn attach(here: &Here, pane: &Pane, command: String) -> Outcome {
+    match here.backend.filter(|b| b.multiplexer()) {
+        None => Outcome::Exit(command),
+        Some(backend) => Outcome::Done(format!(
+            "{} is in {}, claustro in {}; from another terminal: {command}",
+            pane.target,
+            pane.backend.label(),
+            backend.label()
+        )),
+    }
+}
+
+/// Opens `claude --resume` in `cwd` in a new tab of claustro's multiplexer or kitty,
+/// named `name`, and goes there. Elsewhere, leaves and prints the command.
 pub fn resume(
     runner: &impl Runner,
     session_id: &str,
     name: &str,
     cwd: &Path,
 ) -> anyhow::Result<Outcome> {
+    let here = runner.here();
     let command = format!("claude --resume {}", shell_quote(session_id));
-    if !runner.in_tmux() {
-        return Ok(Outcome::Exit(resume_outside_tmux(session_id, cwd)));
-    }
-    let cwd = cwd.to_string_lossy();
-    let pane_id = runner.tmux(&[
-        "new-window",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-c",
-        &cwd,
-        "-n",
-        name,
-        &command,
-    ])?;
-    let pane_id = pane_id.trim();
-    // The window exists either way; a failed switch only means staying here.
-    Ok(Outcome::Done(
-        match runner.tmux(&["switch-client", "-t", pane_id]) {
-            Ok(_) => format!("resumed {name} in a new window"),
-            Err(error) => {
-                format!("resumed {name} in window {pane_id}, but could not switch: {error:#}")
+    let cwd_text = cwd.to_string_lossy();
+    let cwd_text = cwd_text.as_ref();
+    let opened = Outcome::Done(format!("resumed {name} in a new tab"));
+    match here.backend {
+        Some(Backend::Tmux) => {
+            let pane_id = runner.run(
+                "tmux",
+                &[
+                    "new-window",
+                    "-P",
+                    "-F",
+                    "#{pane_id}",
+                    "-c",
+                    cwd_text,
+                    "-n",
+                    name,
+                    &command,
+                ],
+            )?;
+            let pane_id = pane_id.trim();
+            // The window exists either way; a failed switch only means staying here.
+            Ok(Outcome::Done(
+                match runner.run("tmux", &["switch-client", "-t", pane_id]) {
+                    Ok(_) => format!("resumed {name} in a new window"),
+                    Err(error) => format!(
+                        "resumed {name} in window {pane_id}, but could not switch: {error:#}"
+                    ),
+                },
+            ))
+        }
+        Some(Backend::Zellij) => {
+            runner.run(
+                "zellij",
+                &[
+                    "action", "new-tab", "-n", name, "-c", cwd_text, "--", "claude", "--resume",
+                    session_id,
+                ],
+            )?;
+            Ok(opened)
+        }
+        Some(Backend::Herdr) => {
+            let session = here.session.as_str();
+            let mut create = vec!["tab", "create", "--cwd", cwd_text, "--label", name];
+            if !here.workspace.is_empty() {
+                create.extend(["--workspace", &here.workspace]);
             }
-        },
-    ))
+            let created = runner.run("herdr", &host::herdr_args(session, &create))?;
+            let created: serde_json::Value =
+                serde_json::from_str(&created).context("reading `herdr tab create`")?;
+            let result = &created["result"];
+            let (Some(pane_id), Some(tab_id)) = (
+                result["root_pane"]["pane_id"].as_str(),
+                result["tab"]["tab_id"].as_str(),
+            ) else {
+                bail!("`herdr tab create` returned no pane");
+            };
+            runner.run(
+                "herdr",
+                &host::herdr_args(session, &["pane", "run", pane_id, &command]),
+            )?;
+            runner.run(
+                "herdr",
+                &host::herdr_args(session, &["tab", "focus", tab_id]),
+            )?;
+            Ok(opened)
+        }
+        Some(Backend::Kitty) => {
+            runner.run(
+                "kitty",
+                &[
+                    "@",
+                    "--to",
+                    &here.session,
+                    "launch",
+                    "--type=tab",
+                    "--cwd",
+                    cwd_text,
+                    "--tab-title",
+                    name,
+                    "claude",
+                    "--resume",
+                    session_id,
+                ],
+            )?;
+            Ok(opened)
+        }
+        Some(Backend::Window) | None => Ok(Outcome::Exit(resume_command(session_id, cwd))),
+    }
 }
 
 /// The running session for `pid`, re-read now; refuses when the pid no longer belongs to
@@ -193,29 +339,30 @@ pub fn kill(
     )))
 }
 
-/// Kills the Claude process and its pane. `pane_id` is the pane the user saw; it must
+/// Kills the Claude process and its pane. `shown` is the pane the user saw; it must
 /// still be the pane resolved for the pid, and hold nothing else.
 pub fn kill_with_pane(
     runner: &impl Runner,
     source: &impl Source,
     pid: u32,
     session_id: &str,
-    pane_id: &str,
+    shown: &Pane,
 ) -> anyhow::Result<Outcome> {
     let session = verify(source, pid, session_id)?;
-    let Some(pane) = session.pane.as_ref().filter(|p| p.pane_id == pane_id) else {
+    let Some(pane) = session.pane.as_ref().filter(|p| p.same(shown)) else {
         bail!(
-            "{} is no longer in pane {pane_id}; nothing killed",
-            session.name
+            "{} is no longer in pane {}; nothing killed",
+            session.name,
+            shown.target
         );
     };
-    if !pane.sole {
-        bail!("pane {pane_id} runs other processes; nothing killed");
+    if !pane.closable() {
+        bail!("pane {} runs other processes; nothing killed", pane.target);
     }
     let forced = terminate(runner, pid)?;
     // A pane whose own process was Claude closes with it.
-    if pane_exists(runner, pane_id) {
-        runner.tmux(&["kill-pane", "-t", pane_id])?;
+    if pane_exists(runner, pane) {
+        close_pane(runner, pane)?;
     }
     Ok(Outcome::Done(format!(
         "killed {} and pane {}{}",
@@ -225,15 +372,55 @@ pub fn kill_with_pane(
     )))
 }
 
-fn pane_exists(runner: &impl Runner, pane_id: &str) -> bool {
-    runner
-        .tmux(&["list-panes", "-a", "-F", "#{pane_id}"])
-        .is_ok_and(|out| out.lines().any(|line| line == pane_id))
+fn pane_exists(runner: &impl Runner, pane: &Pane) -> bool {
+    let (session, id) = (pane.session.as_str(), pane.id.as_str());
+    match pane.backend {
+        // `display -p -t` on a dead pane exits 0.
+        Backend::Tmux => runner
+            .run("tmux", &["list-panes", "-a", "-F", "#{pane_id}"])
+            .is_ok_and(|out| out.lines().any(|line| line == id)),
+        Backend::Zellij => runner
+            .run("zellij", &["-s", session, "action", "list-panes", "-j"])
+            .is_ok_and(|out| {
+                host::parse_zellij_panes(&out)
+                    .iter()
+                    .any(|p| format!("terminal_{}", p.id) == id)
+            }),
+        Backend::Herdr => runner
+            .run("herdr", &host::herdr_args(session, &["pane", "get", id]))
+            .is_ok(),
+        Backend::Kitty => runner
+            .run("kitty", &["@", "--to", session, "ls"])
+            .is_ok_and(|out| {
+                host::parse_kitty_windows(&out)
+                    .iter()
+                    .any(|w| w.id.to_string() == id)
+            }),
+        Backend::Window => false,
+    }
+}
+
+fn close_pane(runner: &impl Runner, pane: &Pane) -> anyhow::Result<()> {
+    let (session, id) = (pane.session.as_str(), pane.id.as_str());
+    match pane.backend {
+        Backend::Tmux => runner.run("tmux", &["kill-pane", "-t", id]),
+        Backend::Zellij => runner.run("zellij", &["-s", session, "action", "close-pane", "-p", id]),
+        Backend::Herdr => runner.run("herdr", &host::herdr_args(session, &["pane", "close", id])),
+        Backend::Kitty => {
+            let window = format!("id:{id}");
+            runner.run(
+                "kitty",
+                &["@", "--to", session, "close-window", "--match", &window],
+            )
+        }
+        Backend::Window => bail!("a terminal window is never closed"),
+    }
+    .map(drop)
 }
 
 /// The command that resumes a session from the user's shell: POSIX, or PowerShell on
-/// Windows, where tmux does not run.
-pub fn resume_outside_tmux(session_id: &str, cwd: &Path) -> String {
+/// Windows.
+pub fn resume_command(session_id: &str, cwd: &Path) -> String {
     let cwd = cwd.to_string_lossy();
     if cfg!(windows) {
         // Single quotes take everything literally in PowerShell; `'` doubles.

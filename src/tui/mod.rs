@@ -28,7 +28,8 @@ use crate::saved::Store;
 /// How often live data is reloaded without asking.
 const REFRESH: Duration = Duration::from_secs(3);
 
-/// Returns a command for the user to run when an action leaves the TUI (outside tmux).
+/// Returns a command for the user to run when an action leaves the TUI (outside a
+/// multiplexer).
 pub fn run(data_dir: &Path) -> anyhow::Result<Option<String>> {
     let mut app = App::new(Store::load(data_dir), Timestamp::now());
     let machine = Machine::default();
@@ -98,8 +99,8 @@ pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyho
         Action::KillWithPane {
             pid,
             session_id,
-            pane_id,
-        } => actions::kill_with_pane(runner, source, *pid, session_id, pane_id),
+            pane,
+        } => actions::kill_with_pane(runner, source, *pid, session_id, pane),
     }
 }
 

@@ -1,0 +1,6 @@
+[
+  {"id": 1, "is_focused": true, "tabs": [
+    {"id": 1, "title": "notes", "windows": [{"id": 1, "pid": 60, "title": "notes", "foreground_processes": []}]},
+    {"id": 2, "title": "kitty-tab", "windows": [{"id": 7, "pid": 70, "title": "✳ Claude Code", "foreground_processes": [{"pid": 700, "cmdline": ["claude"]}]}]}
+  ]}
+]

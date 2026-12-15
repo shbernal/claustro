@@ -1,0 +1,12 @@
+100 10 claude
+10 9 bash
+9 1 tmux: server
+200 21 claude
+21 20 node
+20 9 bash
+300 1 claude
+400 41 claude
+41 1 bash
+500 50 claude
+501 50 vim
+50 9 bash

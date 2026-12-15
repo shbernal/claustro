@@ -101,21 +101,21 @@ fn draw_list(frame: &mut Frame, app: &App, area: Rect) {
 
 fn live_row<'a>(app: &App, session: &'a LiveSession, width: usize) -> ListItem<'a> {
     let (glyph, color) = status_glyph(session.status);
-    let target = session.pane.as_ref().map_or("-", |p| p.target.as_str());
+    let target = session.place();
     let saved = if app.is_saved(&session.session_id) {
         SAVED_MARK
     } else {
         " "
     };
     let name_width = 22.min(width / 3);
-    let rest = width.saturating_sub(name_width + 2 + 2 + 2 + 9);
+    let rest = width.saturating_sub(name_width + 2 + 2 + 2 + 13);
     ListItem::new(Line::from(vec![
         Span::styled(format!("{glyph} "), Style::new().fg(color)),
         Span::raw(fit(&session.name, name_width)).bold(),
         Span::raw("  "),
         Span::raw(fit(&short_path(&tilde(&session.cwd), rest), rest)).dark_gray(),
         Span::raw("  "),
-        Span::raw(fit(target, 8)).cyan(),
+        Span::raw(fit(target, 12)).cyan(),
         Span::styled(format!(" {saved}"), Style::new().fg(Color::Yellow)),
     ]))
 }
@@ -190,11 +190,11 @@ fn live_detail<'a>(app: &'a App, s: &'a LiveSession) -> Text<'a> {
     lines.push(field("session", &s.session_id));
     lines.push(match &s.pane {
         Some(pane) => Line::from(vec![
-            label("tmux"),
+            label(pane.backend.label()),
             Span::raw(pane.target.clone()).cyan(),
-            Span::raw(format!("  {} {}", pane.window_name, pane.pane_id)).dark_gray(),
+            Span::raw(format!("  {} {}", pane.title, pane.id)).dark_gray(),
         ]),
-        None => field("tmux", "-"),
+        None => field("where", s.host.as_deref().unwrap_or("-")),
     });
     lines.push(field(
         "started",
@@ -232,9 +232,9 @@ fn saved_detail<'a>(app: &'a App, v: &'a SavedView) -> Text<'a> {
     lines.push(field("session", &e.session_id));
     if let Some(pane) = v.live.as_ref().and_then(|l| l.pane.as_ref()) {
         lines.push(Line::from(vec![
-            label("tmux"),
+            label(pane.backend.label()),
             Span::raw(pane.target.clone()).cyan(),
-            Span::raw(format!("  {} {}", pane.window_name, pane.pane_id)).dark_gray(),
+            Span::raw(format!("  {} {}", pane.title, pane.id)).dark_gray(),
         ]));
     }
     lines.push(field(
