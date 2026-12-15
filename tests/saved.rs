@@ -176,3 +176,19 @@ fn saved_names_follow_the_running_session() {
     assert_eq!(store.get("aaaa-1").unwrap().updated_at, ts(10));
     assert_eq!(store.get("bbbb-2").unwrap().name, "bravo-01");
 }
+
+#[test]
+fn adopts_a_saved_list_from_the_old_directory_once() {
+    let root = std::env::temp_dir().join(format!("claustro-adopt-{}", std::process::id()));
+    let (legacy, dir) = (root.join("old"), root.join("new"));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("saved.json"), "{\"entries\": []}").unwrap();
+    assert_eq!(
+        saved::adopt(&legacy, &dir).unwrap(),
+        Some(legacy.join("saved.json"))
+    );
+    assert!(dir.join("saved.json").is_file());
+    assert!(!legacy.exists());
+    assert_eq!(saved::adopt(&legacy, &dir).unwrap(), None);
+    std::fs::remove_dir_all(root).unwrap();
+}

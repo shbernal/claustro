@@ -1,7 +1,5 @@
 mod common;
 
-use std::path::Path;
-
 use claustro::live::{self, Kind, Status};
 use common::{Fixture, dir};
 
@@ -107,8 +105,8 @@ fn sorted_by_activity() {
 }
 
 #[test]
-fn reads_parents_from_proc() {
-    let parents = live::read_parents(Path::new("/proc"));
+fn reads_parents_from_the_process_table() {
+    let parents = live::Source::parents(&live::Machine::default());
     let me = std::process::id();
     assert!(parents.contains_key(&me));
 }

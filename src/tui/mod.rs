@@ -18,7 +18,7 @@ use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 
-pub use app::{Action, App, Confirmed, Effect, Notice, Overlay, Snapshot, Tab};
+pub use app::{Action, App, Confirmed, Effect, KEYS, Notice, Overlay, Snapshot, Tab};
 pub use ui::draw;
 
 use crate::actions::{self, Outcome, Runner, System};

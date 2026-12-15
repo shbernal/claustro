@@ -20,20 +20,25 @@ pub fn age(then: Timestamp, now: Timestamp) -> String {
     }
 }
 
-/// Opens `$VISUAL` or `$EDITOR` (default `vi`) on `text` and returns the edited text,
-/// without its trailing newline.
+/// Opens `$VISUAL` or `$EDITOR` (default `vi`, `notepad` on Windows) on `text` and
+/// returns the edited text, without its trailing newline.
 pub fn edit_in_editor(text: &str) -> anyhow::Result<String> {
+    use std::io::Write;
+    let default = if cfg!(windows) { "notepad" } else { "vi" };
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".to_owned());
-    let path = std::env::temp_dir().join(format!("claustro-note-{}.md", std::process::id()));
-    std::fs::write(&path, text).context("writing the note for the editor")?;
-    // Through the shell, so an editor with arguments (`code --wait`) works.
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
-        .arg(&path)
+        .unwrap_or_else(|_| default.to_owned());
+    let stamp = Timestamp::now().as_nanosecond();
+    let path =
+        std::env::temp_dir().join(format!("claustro-note-{}-{stamp}.md", std::process::id()));
+    // `create_new` refuses a file planted at the path in a shared temp directory.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .context("writing the note for the editor")?;
+    let status = editor_command(&editor, &path)
         .status()
         .with_context(|| format!("running {editor}"));
     let edited = std::fs::read_to_string(&path);
@@ -41,5 +46,26 @@ pub fn edit_in_editor(text: &str) -> anyhow::Result<String> {
     if !status?.success() {
         bail!("{editor} exited with an error; note unchanged");
     }
-    Ok(edited?.trim_end_matches('\n').to_owned())
+    Ok(edited?.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Through the shell, so an editor with arguments (`code --wait`) works.
+fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("cmd");
+        command.raw_arg(format!("/S /C \"{editor} \"{}\"\"", path.display()));
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!("{editor} \"$1\""))
+            .arg("sh")
+            .arg(path);
+        command
+    }
 }
