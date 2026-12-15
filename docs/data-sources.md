@@ -21,7 +21,7 @@ A JSON array, one object per running session:
 - `kind` seen: `interactive`. `background` is assumed for `claude --bg` sessions.
 - `status` seen: `idle`, `busy`.
 - An unseen `kind` or `status` loads as `Unknown` and does not fail the load.
-- `name` is derived by Claude Code per process. A resumed session gets a new name.
+- `name` is derived by Claude Code per process. A resumed session gets a new name, which claustro copies into its saved entry when it sees the session running.
 - It needs no TTY and takes about 0.2 s with 36 sessions. The TUI runs it on a background thread every 3 s.
 
 A failing command is the only error that stops loading the live list.
@@ -89,6 +89,8 @@ The pane target shown is `<session_name>:<window_index>.<pane_index>`. Actions a
 | Resume | `tmux new-window -P -F '#{pane_id}' -c <cwd> -n <name> 'claude --resume <sessionId>'`, then `switch-client` to it |
 | Close a pane | `tmux kill-pane -t <pane_id>`, skipped if the pane already closed with Claude |
 | Check a pane still exists | `tmux list-panes -a -F '#{pane_id}'` (`display -p -t` on a dead pane exits 0) |
+
+`claude --resume <sessionId>` finds the transcript from any directory (checked on 2.1.337), so a parked session whose directory is gone resumes from `$HOME`.
 
 tmux finds the server and client through `$TMUX`, so claustro running inside another tmux server acts on that server.
 

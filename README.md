@@ -31,14 +31,8 @@ claustro remembers both, shows the parked answer without opening the session, an
 
 ## Install
 
-claustro is a private Rust crate with no published release.
-The local command is a wrapper in `~/.local/bin/claustro` that runs the release build from this checkout:
-
 ```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-exec cargo run --quiet --release --manifest-path /path/to/claustro/Cargo.toml -- "$@"
+cargo install --git https://github.com/shbernal/claustro
 ```
 
 It needs `claude` and, for panes, `tmux` on `PATH`.
@@ -92,3 +86,7 @@ The saved list lives in `$XDG_DATA_HOME/claustro/saved.json`, or `CLAUSTRO_DATA_
 
 Those Claude Code files are undocumented internals.
 [docs/data-sources.md](docs/data-sources.md) describes them and the version they were checked against.
+
+## License
+
+[MIT](LICENSE)
