@@ -39,6 +39,10 @@ claustro remembers both, shows the parked answer without opening the session, an
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/install-dark.svg"><img align="right" width="160" alt="A monk arriving at the cloister gate" src="assets/spots/install-light.svg"></picture>
 
+Download the archive for your platform from the [latest release](https://github.com/shbernal/claustro/releases/latest) and put `claustro` on your `PATH`. Linux binaries are static (musl), for x86_64 and aarch64; macOS and Windows have x86_64 and arm64 builds.
+
+Or build it from source:
+
 ```bash
 cargo install --git https://github.com/shbernal/claustro
 ```
