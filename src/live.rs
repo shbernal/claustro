@@ -22,6 +22,17 @@ pub enum Status {
     Unknown,
 }
 
+impl Status {
+    /// The word shown to the user; the same as the JSON value.
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Busy => "busy",
+            Status::Idle => "idle",
+            Status::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

@@ -174,9 +174,9 @@ fn renders_the_saved_tab() {
     assert_contains(
         &screen,
         &[
-            "run   alpha-01",
-            "park  foxtrot-06",
-            "gone  golf-07",
+            "running alpha-01",
+            "parked  foxtrot-06",
+            "gone    golf-07",
             "2h  Reread the ppid answer",
             "3d  tmux trick to try",
             "Keeping tmux panes open",

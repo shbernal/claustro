@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use claustro::live::{self, LiveSession, Machine, Source, Status};
-use claustro::saved::{self, Candidate, State, Store};
+use claustro::live::{self, LiveSession, Machine, Source};
+use claustro::saved::{self, Candidate, Store};
 use jiff::Timestamp;
 
 /// List, save, kill, jump to and resume Claude Code sessions.
@@ -91,18 +91,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let store = Store::load(&cli.data_dir)?;
             let mut out = String::new();
             for session in &sessions {
-                let status = match session.status {
-                    Status::Busy => "busy",
-                    Status::Idle => "idle",
-                    Status::Unknown => "?",
-                };
+                let status = session.status.label();
                 let mark = if store.get(&session.session_id).is_some() {
-                    "*"
+                    saved::SAVED_MARK
                 } else {
                     " "
                 };
                 out += &format!(
-                    "{status:<4} {mark} {:<24}  {:<36}  {:<10}  {}\n",
+                    "{status:<7} {mark} {:<24}  {:<36}  {:<10}  {}\n",
                     session.name,
                     live::tilde(&session.cwd),
                     session.pane.as_ref().map_or("-", |p| p.target.as_str()),
@@ -156,11 +152,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             let mut out = String::new();
             for view in &views {
-                let state = match view.state {
-                    State::Running => "running",
-                    State::Parked => "parked",
-                    State::Gone => "gone",
-                };
+                let state = view.state.label();
                 out += &format!(
                     "{state:<7}  {:<24}  {:<36}  {:>4}  {}\n",
                     view.entry.name,

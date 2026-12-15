@@ -210,6 +210,20 @@ pub enum State {
     Gone,
 }
 
+impl State {
+    /// The word shown to the user; the same as the JSON value.
+    pub fn label(self) -> &'static str {
+        match self {
+            State::Running => "running",
+            State::Parked => "parked",
+            State::Gone => "gone",
+        }
+    }
+}
+
+/// Marks a saved session in a list of running ones.
+pub const SAVED_MARK: &str = "★";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedView {

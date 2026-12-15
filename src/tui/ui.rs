@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs,
 use super::app::{App, Overlay, Tab};
 use crate::age;
 use crate::live::{LiveSession, Status, tilde};
-use crate::saved::{SavedView, State};
+use crate::saved::{SAVED_MARK, SavedView, State};
 use crate::transcript::Transcript;
 
 /// Below this width the detail goes under the list.
@@ -43,10 +43,7 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
         app.running_count()
     );
     let tabs = Tabs::new([live, saved])
-        .select(match app.tab {
-            Tab::Live => 0,
-            Tab::Saved => 1,
-        })
+        .select(app.tab.index())
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
         .divider("│");
     let [left, right] =
@@ -59,10 +56,7 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_list(frame: &mut Frame, app: &App, area: Rect) {
     let rows = app.rows(app.tab);
-    let filter = &app.filter[match app.tab {
-        Tab::Live => 0,
-        Tab::Saved => 1,
-    }];
+    let filter = &app.filter[app.tab.index()];
     let mut title = match app.tab {
         Tab::Live => " Running ".to_owned(),
         Tab::Saved => " Saved ".to_owned(),
@@ -109,7 +103,7 @@ fn live_row<'a>(app: &App, session: &'a LiveSession, width: usize) -> ListItem<'
     let (glyph, color) = status_glyph(session.status);
     let target = session.pane.as_ref().map_or("-", |p| p.target.as_str());
     let saved = if app.is_saved(&session.session_id) {
-        "★"
+        SAVED_MARK
     } else {
         " "
     };
@@ -129,13 +123,13 @@ fn live_row<'a>(app: &App, session: &'a LiveSession, width: usize) -> ListItem<'
 fn saved_row<'a>(app: &App, view: &'a SavedView, width: usize) -> ListItem<'a> {
     let (state, color) = state_label(view.state);
     let name_width = 22.min(width / 3);
-    let fixed = 6 + name_width + 2 + 4 + 2;
+    let fixed = 8 + name_width + 2 + 4 + 2;
     // The note matters more than the cwd, which the name usually echoes.
     let cwd_width = if width >= fixed + 16 + 2 + 24 { 16 } else { 0 };
     let note_width = width.saturating_sub(fixed + if cwd_width > 0 { cwd_width + 2 } else { 0 });
     let note = view.entry.note.lines().next().unwrap_or("");
     let mut spans = vec![
-        Span::styled(format!("{state:<5} "), Style::new().fg(color)),
+        Span::styled(format!("{state:<7} "), Style::new().fg(color)),
         Span::raw(fit(&view.entry.name, name_width)).bold(),
         Span::raw("  "),
     ];
@@ -159,11 +153,12 @@ fn status_glyph(status: Status) -> (&'static str, Color) {
 }
 
 fn state_label(state: State) -> (&'static str, Color) {
-    match state {
-        State::Running => ("run", Color::Green),
-        State::Parked => ("park", Color::Blue),
-        State::Gone => ("gone", Color::DarkGray),
-    }
+    let color = match state {
+        State::Running => Color::Green,
+        State::Parked => Color::Blue,
+        State::Gone => Color::DarkGray,
+    };
+    (state.label(), color)
 }
 
 fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
@@ -185,7 +180,7 @@ fn live_detail<'a>(app: &'a App, s: &'a LiveSession) -> Text<'a> {
     lines.push(Line::from(vec![
         label("status"),
         Span::styled(
-            format!("{glyph} {:?}", s.status).to_lowercase(),
+            format!("{glyph} {}", s.status.label()),
             Style::new().fg(color),
         ),
         Span::raw(format!("  pid {}", s.pid)).dark_gray(),
@@ -228,9 +223,8 @@ fn saved_detail<'a>(app: &'a App, v: &'a SavedView) -> Text<'a> {
     let (state, color) = state_label(v.state);
     let mut state_line = vec![label("state"), Span::styled(state, Style::new().fg(color))];
     if let Some(live) = &v.live {
-        state_line.push(
-            Span::raw(format!("  {:?}  pid {}", live.status, live.pid).to_lowercase()).dark_gray(),
-        );
+        state_line
+            .push(Span::raw(format!("  {}  pid {}", live.status.label(), live.pid)).dark_gray());
     }
     lines.push(Line::from(state_line));
     lines.push(field("name", &e.name));
