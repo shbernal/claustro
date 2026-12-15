@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap};
 
-use super::app::{App, Overlay, Tab};
+use super::app::{App, KEYS, Overlay, Tab};
 use crate::age;
 use crate::live::{LiveSession, Status, tilde};
 use crate::saved::{SAVED_MARK, SavedView, State};
@@ -303,6 +303,7 @@ fn first_line(text: &str) -> &str {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints: &[(&str, &str)] = match (&app.overlay, app.filtering, app.tab) {
         (Some(Overlay::Confirm { .. }), _, _) => &[("y", "yes"), ("n/esc", "no")],
+        (Some(Overlay::Help), _, _) => &[("any key", "close")],
         (Some(Overlay::Note { .. }), _, _) => &[
             ("enter", "save note"),
             ("ctrl-e", "$EDITOR"),
@@ -318,7 +319,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("K", "park"),
             ("/", "filter"),
             ("tab", "saved"),
-            ("r", "refresh"),
+            ("?", "help"),
             ("q", "quit"),
         ],
         (None, false, Tab::Saved) => &[
@@ -328,7 +329,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             ("K", "park"),
             ("/", "filter"),
             ("tab", "live"),
-            ("r", "refresh"),
+            ("?", "help"),
             ("q", "quit"),
         ],
     };
@@ -350,6 +351,7 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
     };
     let (title, text) = match overlay {
         Overlay::Confirm { message, .. } => (" Confirm ", Text::from(message.as_str())),
+        Overlay::Help => (" Keys ", help_text()),
         Overlay::Note { text, .. } => (
             " Note ",
             Text::from(Line::from(vec![
@@ -361,7 +363,12 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
     let area = frame.area();
     let width = area.width.saturating_sub(4).min(72);
     let inner_width = width.saturating_sub(2).max(1) as usize;
-    let lines = text.width().div_ceil(inner_width).max(1) as u16;
+    let lines: usize = text
+        .lines
+        .iter()
+        .map(|line| line.width().div_ceil(inner_width).max(1))
+        .sum();
+    let lines = lines as u16;
     let height = (lines + 2).min(area.height);
     let popup = Rect::new(
         area.x + (area.width - width) / 2,
@@ -376,6 +383,23 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
             .block(Block::bordered().title(title).yellow()),
         popup,
     );
+}
+
+fn help_text() -> Text<'static> {
+    let key_width = KEYS
+        .iter()
+        .map(|(key, ..)| key.chars().count())
+        .max()
+        .unwrap_or(0);
+    KEYS.iter()
+        .map(|(key, tab, what)| {
+            Line::from(vec![
+                Span::raw(format!("{key:<key_width$}  ")).bold(),
+                Span::raw(format!("{tab:<5}  ")).dark_gray(),
+                Span::raw(*what),
+            ])
+        })
+        .collect()
 }
 
 /// Pads or cuts `text` to exactly `width` characters.

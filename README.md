@@ -59,9 +59,13 @@ It runs on Linux, macOS and Windows. Windows has no native tmux, so there claust
 | `X` | Live | Kill the Claude process and close its pane |
 | `K` | both | Park: save, then kill and close the pane |
 | `/` | both | Filter by name, directory, title or note |
+| `j`, `k`, `↑`, `↓` | both | Move the cursor; it wraps at the ends |
+| `g`, `G`, `Home`, `End` | both | First, last session |
 | `Tab`, `1`, `2` | both | Switch tabs |
-| `PgUp`, `PgDn`, `Ctrl-u`, `Ctrl-d` | both | Scroll the detail panel |
-| `r`, `q` | both | Refresh, quit |
+| `Space`, `PgDn`, `PgUp`, `Ctrl-d`, `Ctrl-u` | both | Scroll the detail panel |
+| `r` | both | Refresh |
+| `?` | both | Show these keys |
+| `q`, `Ctrl-c` | both | Quit |
 
 Kills ask for confirmation first.
 `X` and `K` close the pane only when it runs nothing but that Claude process; otherwise they kill Claude alone and say why.

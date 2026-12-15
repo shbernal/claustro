@@ -165,6 +165,19 @@ fn renders_the_live_tab() {
 }
 
 #[test]
+fn question_mark_shows_every_key_until_any_key() {
+    let mut app = app();
+    press(&mut app, KeyCode::Char('?'));
+    assert!(matches!(app.overlay, Some(Overlay::Help)));
+    let screen = screen(&app, 120, 30);
+    for (key, _, what) in tui::KEYS {
+        assert_contains(&screen, &[key, what]);
+    }
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(app.overlay, None);
+}
+
+#[test]
 fn renders_the_saved_tab() {
     let mut app = app();
     press(&mut app, KeyCode::Tab);

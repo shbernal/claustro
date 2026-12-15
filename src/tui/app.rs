@@ -87,7 +87,34 @@ pub enum Overlay {
         session_id: String,
         text: String,
     },
+    /// The key bindings, `KEYS`.
+    Help,
 }
+
+/// Every key binding: keys, the tabs where they work, what they do. Shown by `?`.
+pub const KEYS: &[(&str, &str, &str)] = &[
+    ("enter", "live", "jump to the session's tmux pane"),
+    (
+        "enter",
+        "saved",
+        "running: jump; parked: resume in a new window",
+    ),
+    ("s", "live", "save with a note; if saved, show it in Saved"),
+    ("n", "both", "edit the note; ctrl-e there opens $EDITOR"),
+    ("u", "saved", "unsave"),
+    ("x", "live", "kill the Claude process, keep the pane"),
+    ("X", "live", "kill the Claude process and close its pane"),
+    ("K", "both", "park: save, then kill and close the pane"),
+    ("/", "both", "filter by name, cwd, title or note"),
+    ("j k ↑ ↓", "both", "move the cursor (wraps at the ends)"),
+    ("g G home end", "both", "first, last session"),
+    ("tab 1 2", "both", "switch tabs"),
+    ("space pgdn pgup", "both", "scroll the detail panel"),
+    ("ctrl-d ctrl-u", "both", "scroll the detail panel"),
+    ("r", "both", "refresh"),
+    ("?", "both", "this help"),
+    ("q ctrl-c", "both", "quit"),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -347,6 +374,7 @@ impl App {
             KeyCode::Char('d') if ctrl => self.scroll = self.scroll.saturating_add(page),
             KeyCode::Char('u') if ctrl => self.scroll = self.scroll.saturating_sub(page),
             KeyCode::Char('/') => self.filtering = true,
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             KeyCode::Char('r') => {
                 self.refreshing = true;
                 return Effect::Refresh;
@@ -406,7 +434,8 @@ impl App {
                     self.overlay = Some(Overlay::Note { session_id, text });
                 }
             },
-            None => {}
+            // Any key closes the help.
+            Some(Overlay::Help) | None => {}
         }
         Effect::None
     }
