@@ -162,3 +162,17 @@ fn resolution() {
     assert!(error.contains("ambiguous"), "{error}");
     assert!(saved::resolve("nope", &candidates).is_err());
 }
+
+#[test]
+fn saved_names_follow_the_running_session() {
+    let dir = TempDir::new("follow-names");
+    let mut store = Store::load(&dir.0).unwrap();
+    store.save(&live("aaaa-1", "alpha-35"), None, ts(10));
+    store.save(&live("bbbb-2", "bravo-01"), None, ts(10));
+
+    assert!(!store.follow_names(&[live("aaaa-1", "alpha-35")]));
+    assert!(store.follow_names(&[live("aaaa-1", "alpha-b9")]));
+    assert_eq!(store.get("aaaa-1").unwrap().name, "alpha-b9");
+    assert_eq!(store.get("aaaa-1").unwrap().updated_at, ts(10));
+    assert_eq!(store.get("bbbb-2").unwrap().name, "bravo-01");
+}

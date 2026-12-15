@@ -162,6 +162,12 @@ impl App {
             Ok(live) => {
                 self.live = live;
                 self.live_error = None;
+                if let Some(store) = self.store.as_mut()
+                    && store.follow_names(&self.live)
+                    && let Err(error) = store.write()
+                {
+                    self.notice = Some(Notice::error(format!("{error:#}")));
+                }
             }
             // Keep the last good list on screen.
             Err(error) => self.live_error = Some(error),

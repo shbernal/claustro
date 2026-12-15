@@ -119,13 +119,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             store.write()
         }
         Some(Command::Unsave { session }) => {
-            let mut store = Store::load(&cli.data_dir)?;
+            let mut store = load_store(&cli.data_dir, &machine)?;
             let id = resolve_saved(&session, &store)?;
             store.unsave(&id);
             store.write()
         }
         Some(Command::Note { session, text }) => {
-            let mut store = Store::load(&cli.data_dir)?;
+            let mut store = load_store(&cli.data_dir, &machine)?;
             let id = resolve_saved(&session, &store)?;
             let text = match text {
                 Some(text) => text,
@@ -135,8 +135,11 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             store.write()
         }
         Some(Command::Saved { json }) => {
-            let store = Store::load(&cli.data_dir)?;
             let sessions = live::load(&machine)?;
+            let mut store = Store::load(&cli.data_dir)?;
+            if store.follow_names(&sessions) {
+                store.write()?;
+            }
             let views = saved::views(&store.entries, &sessions, |id| machine.transcript(id));
             if json {
                 return emit(serde_json::to_string_pretty(&views)? + "\n");
@@ -159,6 +162,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             emit(out)
         }
     }
+}
+
+/// The saved list with names brought up to date when the live list can be read.
+fn load_store(dir: &std::path::Path, machine: &Machine) -> anyhow::Result<Store> {
+    let mut store = Store::load(dir)?;
+    if let Ok(sessions) = live::load(machine)
+        && store.follow_names(&sessions)
+    {
+        store.write()?;
+    }
+    Ok(store)
 }
 
 fn resolve_live<'a>(query: &str, sessions: &'a [LiveSession]) -> anyhow::Result<&'a LiveSession> {

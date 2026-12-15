@@ -134,6 +134,21 @@ impl Store {
         }
     }
 
+    /// Claude Code derives a new name for each process of a session, so a saved session
+    /// that runs again takes its current name. True when an entry changed.
+    pub fn follow_names(&mut self, live: &[LiveSession]) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if let Some(session) = live.iter().find(|s| s.session_id == entry.session_id)
+                && session.name != entry.name
+            {
+                entry.name = session.name.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn set_note(&mut self, session_id: &str, note: String, now: Timestamp) -> bool {
         match self.entries.iter_mut().find(|e| e.session_id == session_id) {
             Some(entry) => {
