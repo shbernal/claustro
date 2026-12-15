@@ -38,6 +38,10 @@ claustro reads undocumented Claude Code files under `~/.claude/` and never write
 
 Commit messages carry no AI attribution: no `Co-authored-by:` trailer for a tool, no "Generated with" line. CI rejects a commit that has one, so turn your harness's commit attribution off. The disclosure goes in the pull request instead.
 
+## Releases
+
+Bump `version` in `Cargo.toml` through a pull request, then push a matching tag (`git tag v0.1.0 && git push origin v0.1.0`). The release workflow checks the tag against `Cargo.toml`, builds the binaries for Linux, macOS and Windows, and publishes a GitHub release with notes generated from the merged pull requests.
+
 ## Compatibility
 
 claustro does not preserve backwards compatibility, including the format of its saved list.
