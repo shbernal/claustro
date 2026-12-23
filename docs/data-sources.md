@@ -184,3 +184,13 @@ retains the original header, so check the current invocation too. A process
 can retain several writers after switching threads. Each confirmed thread
 is live, but a process target needs a fresh unique writer and the same PID
 and start ticks. Neither cwd nor timestamps establish ownership.
+
+Codex 0.178.0 writes response_item messages with input_text blocks marked
+user.text in internal_chat_message_metadata_passthrough.content_item_kinds.
+Other kinds include injected instructions and environment context. Only
+assistant final_answer output_text contributes to the 6,000-character
+preview. Read backwards across task_started (busy), task_complete (idle)
+and turn_aborted (unknown) events so an unfinished turn keeps the previous
+answer. Thread ID supplies a stable title and session_meta supplies cwd.
+The reader indexes rollout paths on demand and caches summaries by file size
+and modification time.

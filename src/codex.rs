@@ -1,5 +1,7 @@
 //! Read-only Codex thread discovery.
-use anyhow::{Context, Result, bail};
+#[cfg(target_os = "linux")]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::fs;
@@ -86,15 +88,60 @@ pub fn rollouts(home: &Path) -> Result<std::collections::HashMap<String, PathBuf
     Ok(paths)
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn discover(_: &Path) -> Result<Vec<Thread>> {
-    bail!("Codex discovery requires Linux")
+#[derive(Debug, Default)]
+struct Index {
+    paths: std::collections::HashMap<String, PathBuf>,
+    scanned: Option<std::time::Instant>,
 }
 
-#[cfg(target_os = "linux")]
-pub fn discover(home: &Path) -> Result<Vec<Thread>> {
-    linux::scan(home, Path::new("/proc")).context("Codex discovery unavailable")
+#[derive(Debug)]
+pub struct Reader {
+    pub home: PathBuf,
+    index: std::sync::Mutex<Index>,
+    cache: crate::transcript::Cache,
 }
+
+impl Reader {
+    pub fn new(home: PathBuf) -> Self {
+        Self {
+            home,
+            index: Default::default(),
+            cache: Default::default(),
+        }
+    }
+    fn path(&self, id: &str) -> Result<Option<PathBuf>> {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = index.paths.get(id)
+            && path.try_exists()?
+        {
+            return Ok(Some(path.clone()));
+        }
+        if index.scanned.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+            index.paths = rollouts(&self.home)?;
+            index.scanned = Some(std::time::Instant::now());
+        }
+        Ok(index.paths.get(id).filter(|p| p.is_file()).cloned())
+    }
+
+    pub fn summary(&self, id: &str) -> Option<crate::transcript::Transcript> {
+        let path = self.path(id).ok()??;
+        metadata(&path, id).ok()?;
+        Some(self.read(&path, id))
+    }
+    pub fn read(&self, path: &Path, id: &str) -> crate::transcript::Transcript {
+        self.cache.cached(path, |path| answer::read(path, id))
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn discover(&self) -> Result<Vec<Thread>> {
+        bail!("Codex discovery requires Linux")
+    }
+    #[cfg(target_os = "linux")]
+    pub fn discover(&self) -> Result<Vec<Thread>> {
+        linux::scan(self, Path::new("/proc")).context("Codex discovery unavailable")
+    }
+}
+
+mod answer;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -184,9 +231,9 @@ mod linux {
         Ok(None)
     }
 
-    pub(super) fn scan(home: &Path, proc: &Path) -> Result<Vec<Thread>> {
+    pub(super) fn scan(reader: &Reader, proc: &Path) -> Result<Vec<Thread>> {
         let mut files = HashMap::new();
-        for entry in fs::read_dir(home.join("thread-writer-locks"))? {
+        for entry in fs::read_dir(reader.home.join("thread-writer-locks"))? {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".lock"))
@@ -209,11 +256,13 @@ mod linux {
         if owned.is_empty() {
             return Ok(vec![]);
         }
-        let paths = rollouts(home)?;
+
         let mut threads = vec![];
         for &(pid, start_ticks, id) in &owned {
-            let Some(path) = paths.get(id) else { continue };
-            let meta = metadata(path, id)?;
+            let Some(path) = reader.path(id)? else {
+                continue;
+            };
+            let meta = metadata(&path, id)?;
             if meta.source != "cli"
                 || meta.originator != "codex-tui"
                 || meta.thread_source.as_ref().is_some_and(|s| s != "user")
@@ -229,7 +278,7 @@ mod linux {
                 pid,
                 start_ticks,
                 exclusive,
-                path: path.clone(),
+                path,
                 meta,
             });
         }
@@ -252,7 +301,7 @@ mod linux {
             for path in [&locks, &day, &dir.join("fd"), &dir.join("fdinfo")] {
                 fs::create_dir_all(path)?
             }
-            let scan = || super::scan(&root, &root);
+            let scan = || super::scan(&Reader::new(root.clone()), &root);
             assert!(scan().is_err());
             fs::write(root.join("locks"), "")?;
             symlink("/bin/codex", dir.join("exe"))?;
