@@ -13,7 +13,7 @@
 
 - Rules
   - Treat `$CODEX_HOME` (default `~/.codex`) as read-only. Claude Code owns `~/.claude/`; claustro only reads it. Claustro's own state lives under `$XDG_DATA_HOME/claustro/`.
-  - Never kill or send keys to a process without an explicit user action. Claude kills re-verify the pid against a fresh `claude agents --json`.
+  - Never kill or send keys to a process without an explicit user action. Codex kills recheck exclusive writer ownership and process start before every signal. Claude kills re-verify the pid against a fresh `claude agents --json`.
   - Side effects (host commands, signals) go through `actions::Runner`; tests use a fake. Test manually on a separate tmux server (`tmux -L <name>`), zellij or herdr session (`--session <name>`) so the user's client is not switched. Drive herdr by its CLI, never by sending keys to its client: its own UI takes them and can install integrations into other agents' configs.
   - Test fixtures in `tests/fixtures/claude/` hold no personal content.
   - Public at `shbernal/claustro`. `main` is protected: changes land through a pull request with green CI. No git hooks.

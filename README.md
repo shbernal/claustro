@@ -2,7 +2,7 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/banner/banner-dark.svg"><img alt="claustro: Dead simple TUI to save Claude sessions" src="assets/banner/banner-light.svg"></picture>
 
-Park a Claude Code session, close its pane, come back to the answer later.
+Park a Claude Code or Codex session, close its pane, come back to the answer later.
 
 [![CI][ci-badge]][ci]
 [![Rust][rust-badge]][cargo]
@@ -23,7 +23,7 @@ It lists them with the last answer each one gave, keeps a saved list with your n
 
 - See every running session: busy or idle, directory, pane or window, title, last prompt and last answer.
 - Save a session with a note. The entry keeps enough to resume it after its process and pane are gone.
-- Park a session with one key: save it, kill Claude, close the pane.
+- Park a session with one key: save it, stop the process, close the pane.
 - Resume a parked session in a new tab of the multiplexer or kitty you run claustro in, in its original directory.
 
 ## Why?
@@ -56,7 +56,7 @@ It runs on Linux, macOS and Windows. Windows has no native tmux, so there claust
 
 1. Run `claustro` inside tmux, zellij or herdr. The `Live` tab lists the running sessions, most recently active first.
 2. Select a session and press `s`, type a note, press `Enter`.
-3. Press `K` and confirm with `y`. Claude exits and its pane closes.
+3. Press `K` and confirm with `y`. The process exits and its pane closes when safe.
 4. Later, press `Tab` for the `Saved` tab. The detail panel shows your note and the last answer.
 5. Press `Enter` on the parked entry. It reopens in a new tab, in its original directory.
 
@@ -69,8 +69,8 @@ It runs on Linux, macOS and Windows. Windows has no native tmux, so there claust
 | `s` | Live | Save and write a note; on a saved session, show it in `Saved` |
 | `n` | both | Edit the note; `Ctrl-e` opens `$EDITOR` |
 | `u` | Saved | Unsave |
-| `x` | Live | Kill the Claude process, keep the pane |
-| `X` | Live | Kill the Claude process and close its pane |
+| `x` | Live | Kill the selected process, keep the pane |
+| `X` | Live | Kill the selected process and close its pane |
 | `K` | both | Park: save, then kill and close the pane |
 | `/` | both | Filter by name, directory, title or note |
 | `j`, `k`, `↑`, `↓` | both | Move the cursor; it wraps at the ends |
@@ -82,8 +82,14 @@ It runs on Linux, macOS and Windows. Windows has no native tmux, so there claust
 | `q`, `Ctrl-c` | both | Quit |
 
 Kills ask for confirmation first.
-`X` and `K` close the pane only when it runs nothing but that Claude process; otherwise they kill Claude alone and say why.
+`X` and `K` close the pane only when it runs nothing but the selected process. Otherwise they offer to kill just the process.
 A terminal window is never closed.
+
+Codex kill and park require an exclusive interactive writer on Linux with
+pidfd support. When one process holds multiple threads, use save or jump.
+Park writes the bookmark before signaling and keeps it if termination fails.
+After Codex exits, claustro closes a remaining pane only if it can verify
+the original shell is still there with no other jobs.
 
 `Enter` jumps in place to a pane of the multiplexer claustro runs in, and to a kitty or terminal window from anywhere.
 Outside any multiplexer, it quits and prints the command to run instead: `tmux attach …` or `zellij attach …` for a jump, `cd <dir> && claude --resume <id>` for a resume.

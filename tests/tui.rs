@@ -107,23 +107,9 @@ fn press(app: &mut App, code: KeyCode) -> Effect {
 fn select(app: &mut App, name: &str) {
     press(app, KeyCode::Home);
     for _ in 0..20 {
-        let id = app.selected_id().unwrap().to_owned();
         let current = match app.tab {
-            Tab::Live => app
-                .live
-                .iter()
-                .find(|s| s.key.session_id == id)
-                .unwrap()
-                .name
-                .clone(),
-            Tab::Saved => app
-                .views
-                .iter()
-                .find(|v| v.entry.key.session_id == id)
-                .unwrap()
-                .entry
-                .name
-                .clone(),
+            Tab::Live => &app.selected_live().unwrap().name,
+            Tab::Saved => &app.selected_view().unwrap().entry.name,
         };
         if current == name {
             return;
@@ -538,5 +524,41 @@ fn providers_refresh_independently() {
     let view = app.selected_view().unwrap();
     assert_eq!(view.live.as_ref().unwrap().pid, 987);
     assert_eq!(view.entry.note, "second");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn codex_park_requires_a_successful_save() {
+    let (mut app, dir) = writable_app("codex-park");
+    let mut source = common::Mixed {
+        shared: true,
+        ..Default::default()
+    };
+    refresh(&mut app, &source);
+    select(&mut app, "codex-thread");
+    let key = app.selected_live().unwrap().key.clone();
+    press(&mut app, KeyCode::Char('K'));
+    assert!(app.overlay.is_none());
+    source.shared = false;
+    refresh(&mut app, &source);
+    let path = app.store.as_ref().unwrap().path.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    app.store.as_mut().unwrap().path = dir.clone();
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('K'));
+        assert_eq!(press(&mut app, KeyCode::Char('y')), Effect::None);
+        assert!(!app.is_saved(&key));
+    }
+    app.store.as_mut().unwrap().path = path;
+    press(&mut app, KeyCode::Char('K'));
+    assert!(matches!(
+        press(&mut app, KeyCode::Char('y')),
+        Effect::Act(Action::StopCodex {
+            start_ticks: 123,
+            ..
+        })
+    ));
+    app.acted(Err(anyhow::anyhow!("writer changed")));
+    assert!(on_disk(&dir).get(&key).is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -17,6 +17,12 @@ pub enum Signal {
 }
 
 pub trait Runner {
+    fn signal_verified(
+        &self,
+        pid: u32,
+        signal: Signal,
+        verify: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()>;
     fn available(&self, program: &str) -> bool;
     /// Runs `program` and returns its stdout; a failing exit is an error.
     fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String>;
@@ -32,6 +38,35 @@ pub trait Runner {
 pub struct System;
 
 impl Runner for System {
+    fn signal_verified(
+        &self,
+        pid: u32,
+        signal: Signal,
+        verify: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::process::{self, Pid, PidfdFlags};
+            let pid = Pid::from_raw(i32::try_from(pid)?).context("invalid pid")?;
+            // Pin the process before verification so PID reuse cannot redirect the signal.
+            let fd = process::pidfd_open(pid, PidfdFlags::empty())?;
+            verify()?;
+            process::pidfd_send_signal(
+                fd,
+                match signal {
+                    Signal::Term => process::Signal::TERM,
+                    Signal::Kill => process::Signal::KILL,
+                },
+            )?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pid, signal, verify);
+            bail!("Codex signals require Linux")
+        }
+    }
+
     fn available(&self, program: &str) -> bool {
         std::env::var_os("PATH").is_some_and(|paths| {
             std::env::split_paths(&paths).any(|dir| {
@@ -506,4 +541,80 @@ pub fn shell_quote(text: &str) -> String {
     } else {
         format!("'{}'", text.replace('\'', r"'\''"))
     }
+}
+
+/// The process, thread and optional pane must still be the ones confirmed.
+pub fn stop_codex(
+    runner: &impl Runner,
+    source: &impl Source,
+    key: &Key,
+    pid: u32,
+    start_ticks: u64,
+    shown: Option<&Pane>,
+) -> anyhow::Result<Outcome> {
+    if key.provider != Provider::Codex
+        || !crate::codex::valid_id(&key.session_id)
+        || pid <= 1
+        || start_ticks == 0
+    {
+        bail!("Invalid Codex target")
+    }
+    let verify = || {
+        let rows = live::load_codex(source)?;
+        let mut matches = rows.iter().filter(|s| s.pid == pid || s.key == *key);
+        let row = matches.next().context("Codex thread exited or switched")?;
+        if matches.next().is_some()
+            || row.key != *key
+            || row.pid != pid
+            || row.kind != live::Kind::Interactive
+            || row.writer
+                != Some(live::Writer {
+                    start_ticks,
+                    exclusive: true,
+                })
+        {
+            bail!("Codex writer changed or is shared")
+        }
+        if let Some(shown) = shown
+            && (!shown.closable()
+                || !row.pane.as_ref().is_some_and(|p| {
+                    p.same(shown) && p.shell_pid == shown.shell_pid && p.closable()
+                }))
+        {
+            bail!("Codex pane changed or is shared")
+        }
+        source.verify_writer(&key.session_id, pid, start_ticks)
+    };
+    runner.signal_verified(pid, Signal::Term, verify)?;
+    let wait = || {
+        let mut waited = Duration::ZERO;
+        while waited < GRACE && runner.alive(pid) {
+            runner.sleep(POLL);
+            waited += POLL
+        }
+        !runner.alive(pid)
+    };
+    if !wait() {
+        if let Err(e) = runner.signal_verified(pid, Signal::Kill, verify) {
+            if runner.alive(pid) {
+                bail!("Sent SIGTERM, could not escalate: {e:#}. Pane left open")
+            }
+        } else if !wait() {
+            bail!("Sent SIGKILL, exit unconfirmed. Pane left open")
+        }
+    }
+    if let Some(pane) = shown {
+        if pane.shell_pid == pid || !live::empty_pane(source, key, pane) {
+            return Ok(Outcome::Done(
+                "Codex exited. Skipped pane close because an empty pane could not be verified"
+                    .into(),
+            ));
+        }
+        close_pane(runner, pane).context("Codex exited but pane close failed")?;
+        return Ok(Outcome::Done(format!(
+            "Closed Codex and pane {}",
+            pane.target
+        )));
+    }
+    Ok(Outcome::Done("Codex exited".into()))
 }

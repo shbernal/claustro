@@ -231,6 +231,7 @@ dependencies = [
  "dirs",
  "jiff",
  "ratatui",
+ "rustix",
  "serde",
  "serde_json",
  "sysinfo",

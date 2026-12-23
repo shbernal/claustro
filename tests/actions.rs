@@ -48,6 +48,16 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn signal_verified(
+        &self,
+        pid: u32,
+        signal: Signal,
+        verify: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        verify()?;
+        self.signal(pid, signal)
+    }
+
     fn available(&self, _: &str) -> bool {
         true
     }
@@ -420,4 +430,106 @@ fn resume_exact_codex_thread() {
     source.codex_down = false;
     actions::revisit(&fake, &source, &key, "thread", cwd).unwrap();
     assert_eq!(fake.log(), ["tmux switch-client -t %1"]);
+}
+
+fn codex_key() -> Key {
+    Key {
+        provider: Provider::Codex,
+        session_id: ALPHA.into(),
+    }
+}
+
+#[test]
+fn refuses_stale_or_ambiguous_codex_targets() {
+    let fake = Fake::new(true);
+    for source in [
+        common::Mixed {
+            shared: true,
+            ..Default::default()
+        },
+        common::Mixed {
+            exited: true,
+            ..Default::default()
+        },
+        common::Mixed {
+            codex_down: true,
+            ..Default::default()
+        },
+    ] {
+        assert!(actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None).is_err());
+    }
+    let source = common::Mixed::default();
+    for (key, pid, ticks) in [
+        (Key::claude(ALPHA), 100, 123),
+        (codex_key(), 101, 123),
+        (codex_key(), 100, 124),
+        (
+            Key {
+                provider: Provider::Codex,
+                session_id: BRAVO.into(),
+            },
+            100,
+            123,
+        ),
+    ] {
+        assert!(actions::stop_codex(&fake, &source, &key, pid, ticks, None).is_err());
+    }
+    for shown in [
+        Pane {
+            id: "%9".into(),
+            ..pane()
+        },
+        Pane {
+            shell_pid: 11,
+            ..pane()
+        },
+        Pane {
+            sole: false,
+            ..pane()
+        },
+    ] {
+        assert!(actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&shown)).is_err());
+    }
+    assert!(fake.log().is_empty());
+}
+
+#[test]
+fn codex_rechecks_before_escalating() {
+    for dies in [None, Some(31)] {
+        let mut fake = Fake::new(true);
+        fake.dies_after = dies;
+        let source = common::Mixed {
+            switch_on_retry: true,
+            ..Default::default()
+        };
+        let result = actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None);
+        assert_eq!(source.scans.get(), 2);
+        assert_eq!(result.is_ok(), dies.is_some());
+        assert_eq!(
+            fake.log()
+                .iter()
+                .filter(|l| *l != "sleep")
+                .collect::<Vec<_>>(),
+            ["Term 100"]
+        );
+    }
+    let mut fake = Fake::new(true);
+    fake.dies_after = Some(32);
+    let source = common::Mixed::default();
+    actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None).unwrap();
+    assert_eq!(source.scans.get(), 2);
+    assert!(fake.log().contains(&"Kill 100".into()));
+}
+
+#[test]
+fn codex_only_closes_the_same_empty_shell() {
+    for emptied in [true, false] {
+        let fake = Fake::new(true);
+        let source = common::Mixed {
+            emptied,
+            ..Default::default()
+        };
+        actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&pane())).unwrap();
+        assert_eq!(fake.log().contains(&"tmux kill-pane -t %1".into()), emptied);
+    }
 }

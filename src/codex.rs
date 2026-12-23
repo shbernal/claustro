@@ -167,7 +167,7 @@ impl Reader {
         }
         Some(self.read(&path, id))
     }
-    pub fn read(&self, path: &Path, id: &str) -> crate::transcript::Transcript {
+    pub(crate) fn read(&self, path: &Path, id: &str) -> crate::transcript::Transcript {
         self.cache.cached(path, |path| answer::read(path, id))
     }
     #[cfg(not(target_os = "linux"))]
@@ -200,6 +200,9 @@ mod linux {
     }
 
     fn interactive(cmd: &[u8]) -> bool {
+        if cmd.is_empty() {
+            return false;
+        }
         let mut args = cmd.split(|b| *b == 0).skip(1);
         while let Some(arg) = args.next() {
             match arg {
@@ -227,22 +230,30 @@ mod linux {
                     return false;
                 }
                 _ if arg.starts_with(b"-") || arg.is_empty() => (),
-                _ => return true,
+                _ => continue,
             }
         }
         true
     }
 
     fn owner(dir: &Path, pid: u32, file: &fs::Metadata) -> Result<Option<u64>> {
-        let start = || -> Result<u64> {
+        let start = || -> Result<Option<u64>> {
             let stat = fs::read_to_string(dir.join("stat"))?;
-            Ok(stat
+            let mut fields = stat
                 .rsplit_once(')')
-                .and_then(|(_, s)| s.split_whitespace().nth(19))
-                .context("missing process start")?
-                .parse()?)
+                .context("malformed process stat")?
+                .1
+                .split_whitespace();
+            if fields.nth(4).context("missing controlling terminal")? == "0" {
+                return Ok(None);
+            }
+            Ok(Some(
+                fields.nth(14).context("missing process start")?.parse()?,
+            ))
         };
-        let ticks = start()?;
+        let Some(ticks) = start()? else {
+            return Ok(None);
+        };
         if fs::read_link(dir.join("exe"))?.file_name() != Some("codex".as_ref())
             || !interactive(&fs::read(dir.join("cmdline"))?)
         {
@@ -262,7 +273,7 @@ mod linux {
                 .lines()
                 .filter_map(|s| s.strip_prefix("lock:"))
                 .any(|s| writer(s) == Some((pid, file.ino())))
-                && start()? == ticks
+                && start()? == Some(ticks)
             {
                 return Ok(Some(ticks));
             }
@@ -280,7 +291,9 @@ mod linux {
                 && entry.file_type()?.is_file()
             {
                 let file = entry.metadata()?;
-                files.insert(file.ino(), (id.to_owned(), file));
+                if files.insert(file.ino(), (id.to_owned(), file)).is_some() {
+                    bail!("ambiguous Codex lock inode")
+                }
             }
         }
         let locks = fs::read_to_string(proc.join("locks"))?;
@@ -343,7 +356,7 @@ mod linux {
             symlink("/bin/codex", dir.join("exe"))?;
             fs::write(
                 dir.join("stat"),
-                format!("42 (codex) {}123", "0 ".repeat(19)),
+                format!("42 (codex) S 1 1 1 34850 {}123", "0 ".repeat(14)),
             )?;
             fs::write(dir.join("cmdline"), b"codex\0resume\0")?;
             let mut table = String::new();

@@ -62,6 +62,12 @@ pub enum Action {
         name: String,
         cwd: PathBuf,
     },
+    StopCodex {
+        key: Key,
+        pid: u32,
+        start_ticks: u64,
+        pane: Option<Pane>,
+    },
     Kill {
         pid: u32,
         key: Key,
@@ -107,8 +113,8 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("s", "live", "save with a note; if saved, show it in Saved"),
     ("n", "both", "edit the note; ctrl-e there opens $EDITOR"),
     ("u", "saved", "unsave"),
-    ("x", "live", "kill the Claude process, keep the pane"),
-    ("X", "live", "kill the Claude process and close its pane"),
+    ("x", "live", "kill the process, keep the pane"),
+    ("X", "live", "kill the process and close its pane"),
     ("K", "both", "park: save, then kill and close the pane"),
     ("/", "both", "filter by name, cwd, title or note"),
     ("j k ↑ ↓", "both", "move the cursor (wraps at the ends)"),
@@ -448,18 +454,23 @@ impl App {
         match then {
             Confirmed::Act(action) => Effect::Act(action),
             Confirmed::Park(action) => {
-                let key = match &action {
-                    Action::Kill { key, .. } | Action::KillWithPane { key, .. } => key.clone(),
-                    _ => return Effect::Act(action),
+                let (key, pid) = match &action {
+                    Action::StopCodex { key, pid, .. }
+                    | Action::Kill { key, pid, .. }
+                    | Action::KillWithPane { key, pid, .. } => (key, pid),
+                    _ => return Effect::None,
                 };
-                // Keep the bookmark even if the kill then fails.
-                if !self.is_saved(&key) {
-                    let Some(session) = self.live.iter().find(|s| s.key == key).cloned() else {
-                        return Effect::None;
-                    };
-                    if !self.with_store(|store, now| store.save(&session, None, now)) {
-                        return Effect::None;
-                    }
+                let Some(session) = self
+                    .live
+                    .iter()
+                    .find(|s| &s.key == key && s.pid == *pid)
+                    .cloned()
+                else {
+                    self.notice = Some(Notice::error("Session changed before saving".into()));
+                    return Effect::None;
+                };
+                if !self.with_store(|store, now| store.save(&session, None, now)) {
+                    return Effect::None;
                 }
                 Effect::Act(action)
             }
@@ -647,8 +658,16 @@ impl App {
             }
             return;
         };
-        if session.key.provider == crate::live::Provider::Codex {
-            self.notice = Some(Notice::error("Kill unavailable for Codex".into()));
+        if self
+            .failures
+            .iter()
+            .any(|(p, _)| *p == session.key.provider)
+            || (session.key.provider == crate::live::Provider::Codex
+                && !session.writer.is_some_and(|w| w.exclusive))
+        {
+            self.notice = Some(Notice::error(
+                "Cannot verify an exclusive process. Save or jump instead.".into(),
+            ));
             return;
         }
         let name = &session.name;
@@ -691,6 +710,15 @@ impl App {
                 ),
             ),
         };
+        let action = match (session.key.provider, session.writer) {
+            (crate::live::Provider::Codex, Some(writer)) => Action::StopCodex {
+                key: session.key.clone(),
+                pid: session.pid,
+                start_ticks: writer.start_ticks,
+                pane: session.pane.filter(|p| with_pane && p.closable()),
+            },
+            _ => action,
+        };
         let (message, then) = if park {
             let save = if self.is_saved(&session.key) {
                 ""
@@ -713,8 +741,12 @@ impl App {
             ));
             return false;
         };
-        change(store, Timestamp::now());
-        let written = store.write();
+        let mut next = store.clone();
+        change(&mut next, Timestamp::now());
+        let written = next.write();
+        if written.is_ok() {
+            *store = next
+        }
         self.rebuild();
         match written {
             Ok(()) => true,

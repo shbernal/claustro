@@ -94,6 +94,12 @@ fn event_loop(
 
 pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyhow::Result<Outcome> {
     match action {
+        Action::StopCodex {
+            key,
+            pid,
+            start_ticks,
+            pane,
+        } => actions::stop_codex(runner, source, key, *pid, *start_ticks, pane.as_ref()),
         Action::Kill { key, .. } | Action::KillWithPane { key, .. }
             if key.provider == Provider::Codex =>
         {

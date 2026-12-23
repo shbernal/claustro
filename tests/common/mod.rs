@@ -58,6 +58,10 @@ pub struct Mixed {
     pub codex_down: bool,
     pub exited: bool,
     pub shared: bool,
+    pub switch_on_retry: bool,
+    pub scans: std::cell::Cell<usize>,
+    pub emptied: bool,
+    pub tables: std::cell::Cell<usize>,
 }
 
 impl Source for Mixed {
@@ -68,6 +72,10 @@ impl Source for Mixed {
         Fixture { tmux: true }.agents()
     }
     fn codex(&self) -> anyhow::Result<Vec<live::LiveSession>> {
+        self.scans.set(self.scans.get() + 1);
+        if self.switch_on_retry && self.scans.get() > 1 {
+            return Ok(vec![]);
+        }
         if self.codex_down {
             anyhow::bail!("missing locks")
         }
@@ -94,7 +102,12 @@ impl Source for Mixed {
         Fixture { tmux: true }.session_file(pid)
     }
     fn processes(&self) -> HashMap<u32, Process> {
-        Fixture { tmux: true }.processes()
+        self.tables.set(self.tables.get() + 1);
+        let mut table = Fixture { tmux: true }.processes();
+        if self.emptied && self.tables.get() > 1 {
+            table.remove(&100);
+        }
+        table
     }
     fn environ(&self, _: u32) -> HashMap<String, String> {
         HashMap::new()

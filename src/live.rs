@@ -1,4 +1,4 @@
-//! Claude Code sessions running now, joined with the pane or window they run in and
+//! Claude Code and Codex sessions running now, joined with the pane or window they run in and
 //! their transcript.
 //!
 //! `claude agents --json` is the authority on which sessions are alive; the per-process
@@ -166,6 +166,10 @@ impl LiveSession {
 
 /// Where the live data comes from; tests pass fixtures.
 pub trait Source {
+    /// Final lock check after any slow host queries.
+    fn verify_writer(&self, _id: &str, _pid: u32, _ticks: u64) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn check_resume(&self, key: &Key) -> anyhow::Result<()> {
         self.summary(key)
             .context("Transcript missing or inaccessible")?;
@@ -218,6 +222,17 @@ pub fn claude_home() -> PathBuf {
 }
 
 impl Source for Machine {
+    fn verify_writer(&self, id: &str, pid: u32, ticks: u64) -> anyhow::Result<()> {
+        if !self
+            .codex
+            .discover()?
+            .iter()
+            .any(|t| t.pid == pid && t.start_ticks == ticks && t.meta.id == id && t.exclusive)
+        {
+            bail!("Codex writer changed during verification")
+        }
+        Ok(())
+    }
     fn check_resume(&self, key: &Key) -> anyhow::Result<()> {
         match key.provider {
             Provider::Claude => {
@@ -702,4 +717,25 @@ pub fn tilde(path: &Path) -> String {
         Some(rest) => Path::new("~").join(rest).display().to_string(),
         None => path.display().to_string(),
     }
+}
+
+/// Resolve the shell again after the writer exits. A new job in that shell
+/// or a pane reassigned to a different shell must survive.
+pub(crate) fn empty_pane(source: &impl Source, key: &Key, shown: &Pane) -> bool {
+    let processes = source.processes();
+    let shell = shown.shell_pid;
+    let Some(host) = host::find(shell, &processes) else {
+        return false;
+    };
+    let mut queries = Queries {
+        source,
+        cache: HashMap::new(),
+    };
+    let Some(current) = locate(&host, shell, key, None, &processes, &mut queries) else {
+        return false;
+    };
+    current.same(shown)
+        && current.shell_pid == shell
+        && current.closable()
+        && !processes.values().any(|p| p.parent == Some(shell))
 }
