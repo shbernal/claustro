@@ -299,7 +299,7 @@ pub fn resume(
 pub fn verify(source: &impl Source, pid: u32, session_id: &str) -> anyhow::Result<LiveSession> {
     let sessions = live::load(source)?;
     match sessions.into_iter().find(|s| s.pid == pid) {
-        Some(session) if session.session_id == session_id => Ok(session),
+        Some(session) if session.key.session_id == session_id => Ok(session),
         Some(_) => bail!("pid {pid} now belongs to another session; nothing killed"),
         None => bail!("pid {pid} is no longer running; nothing killed"),
     }

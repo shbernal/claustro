@@ -102,7 +102,7 @@ fn draw_list(frame: &mut Frame, app: &App, area: Rect) {
 fn live_row<'a>(app: &App, session: &'a LiveSession, width: usize) -> ListItem<'a> {
     let (glyph, color) = status_glyph(session.status);
     let target = session.place();
-    let saved = if app.is_saved(&session.session_id) {
+    let saved = if app.is_saved(&session.key) {
         SAVED_MARK
     } else {
         " "
@@ -187,7 +187,7 @@ fn live_detail<'a>(app: &'a App, s: &'a LiveSession) -> Text<'a> {
     ]));
     lines.push(field("name", &s.name));
     lines.push(field("cwd", &tilde(&s.cwd)));
-    lines.push(field("session", &s.session_id));
+    lines.push(field("session", &s.key.session_id));
     lines.push(match &s.pane {
         Some(pane) => Line::from(vec![
             label(pane.backend.label()),
@@ -204,7 +204,7 @@ fn live_detail<'a>(app: &'a App, s: &'a LiveSession) -> Text<'a> {
             age(s.active_at, app.now)
         ),
     ));
-    if let Some(note) = app.note(&s.session_id) {
+    if let Some(note) = app.note(&s.key) {
         section(&mut lines, "Note", note);
     }
     transcript_sections(&mut lines, s.transcript.as_ref());
@@ -229,7 +229,7 @@ fn saved_detail<'a>(app: &'a App, v: &'a SavedView) -> Text<'a> {
     lines.push(Line::from(state_line));
     lines.push(field("name", &e.name));
     lines.push(field("cwd", &tilde(&e.cwd)));
-    lines.push(field("session", &e.session_id));
+    lines.push(field("session", &e.key.session_id));
     if let Some(pane) = v.live.as_ref().and_then(|l| l.pane.as_ref()) {
         lines.push(Line::from(vec![
             label(pane.backend.label()),

@@ -22,7 +22,7 @@ pub use app::{Action, App, Confirmed, Effect, KEYS, Notice, Overlay, Snapshot, T
 pub use ui::draw;
 
 use crate::actions::{self, Outcome, Runner, System};
-use crate::live::{self, Machine, Source};
+use crate::live::{self, Key, Machine, Provider, Source};
 use crate::saved::Store;
 
 /// How often live data is reloaded without asking.
@@ -46,7 +46,7 @@ fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
     machine: &Machine,
-    requests: &Sender<Vec<String>>,
+    requests: &Sender<Vec<Key>>,
     snapshots: &Receiver<Snapshot>,
 ) -> anyhow::Result<Option<String>> {
     loop {
@@ -77,9 +77,9 @@ fn event_loop(
                 }
                 let _ = requests.send(app.saved_ids());
             }
-            Effect::Editor { session_id, text } => {
+            Effect::Editor { key, text } => {
                 let edited = suspend(terminal, || crate::edit_in_editor(&text))?;
-                app.finish_note(&session_id, edited);
+                app.finish_note(&key, edited);
                 let _ = requests.send(app.saved_ids());
             }
             Effect::None => {}
@@ -89,18 +89,19 @@ fn event_loop(
 
 pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyhow::Result<Outcome> {
     match action {
+        Action::Resume { key, .. }
+        | Action::Kill { key, .. }
+        | Action::KillWithPane { key, .. }
+            if key.provider == Provider::Codex =>
+        {
+            anyhow::bail!("action unavailable for Codex")
+        }
         Action::Jump(pane) => actions::jump(runner, pane),
-        Action::Resume {
-            session_id,
-            name,
-            cwd,
-        } => actions::resume(runner, session_id, name, cwd),
-        Action::Kill { pid, session_id } => actions::kill(runner, source, *pid, session_id),
-        Action::KillWithPane {
-            pid,
-            session_id,
-            pane,
-        } => actions::kill_with_pane(runner, source, *pid, session_id, pane),
+        Action::Resume { key, name, cwd } => actions::resume(runner, &key.session_id, name, cwd),
+        Action::Kill { pid, key } => actions::kill(runner, source, *pid, &key.session_id),
+        Action::KillWithPane { pid, key, pane } => {
+            actions::kill_with_pane(runner, source, *pid, &key.session_id, pane)
+        }
     }
 }
 
@@ -117,8 +118,8 @@ fn suspend<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Re
 
 /// Loads a snapshot every `REFRESH`, or right away when asked. A request carries the
 /// saved session ids whose transcripts it should look up.
-fn spawn_refresher(machine: Machine) -> (Sender<Vec<String>>, Receiver<Snapshot>) {
-    let (request_tx, request_rx) = mpsc::channel::<Vec<String>>();
+fn spawn_refresher(machine: Machine) -> (Sender<Vec<Key>>, Receiver<Snapshot>) {
+    let (request_tx, request_rx) = mpsc::channel::<Vec<Key>>();
     let (snapshot_tx, snapshot_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut saved_ids = Vec::new();
@@ -140,16 +141,16 @@ fn spawn_refresher(machine: Machine) -> (Sender<Vec<String>>, Receiver<Snapshot>
     (request_tx, snapshot_rx)
 }
 
-pub fn load_snapshot(source: &impl Source, saved_ids: &[String]) -> Snapshot {
+pub fn load_snapshot(source: &impl Source, saved_ids: &[Key]) -> Snapshot {
     let live = live::load(source).map_err(|error| format!("{error:#}"));
-    let running: Vec<&str> = live
+    let running: Vec<&Key> = live
         .as_ref()
-        .map(|l| l.iter().map(|s| s.session_id.as_str()).collect())
+        .map(|l| l.iter().map(|s| &s.key).collect())
         .unwrap_or_default();
-    let transcripts: HashMap<String, _> = saved_ids
+    let transcripts: HashMap<Key, _> = saved_ids
         .iter()
-        .filter(|id| !running.contains(&id.as_str()))
-        .map(|id| (id.clone(), source.transcript(id)))
+        .filter(|id| !running.contains(id))
+        .map(|id| (id.clone(), source.summary(id)))
         .collect();
     Snapshot {
         live,

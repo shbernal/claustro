@@ -17,6 +17,38 @@ use crate::transcript::{self, Transcript};
 
 pub use crate::host::Pane;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Claude,
+    Codex,
+}
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Key {
+    #[serde(default)]
+    pub provider: Provider,
+    pub session_id: String,
+}
+impl Key {
+    pub fn claude(id: impl Into<String>) -> Self {
+        Self {
+            provider: Provider::Claude,
+            session_id: id.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -93,7 +125,8 @@ pub const PANE_FORMAT: &str = "#{session_name}\t#{window_id}\t#{window_index}\t#
 #[serde(rename_all = "camelCase")]
 pub struct LiveSession {
     pub pid: u32,
-    pub session_id: String,
+    #[serde(flatten)]
+    pub key: Key,
     pub name: String,
     pub cwd: PathBuf,
     pub kind: Kind,
@@ -125,6 +158,12 @@ impl LiveSession {
 
 /// Where the live data comes from; tests pass fixtures.
 pub trait Source {
+    fn summary(&self, key: &Key) -> Option<Transcript> {
+        match key.provider {
+            Provider::Claude => self.transcript(&key.session_id),
+            Provider::Codex => None,
+        }
+    }
     fn agents(&self) -> anyhow::Result<Vec<Agent>>;
     fn session_file(&self, pid: u32) -> Option<SessionFile>;
     /// Every visible process.
@@ -319,7 +358,7 @@ pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
             .unwrap_or_default();
             LiveSession {
                 pid: agent.pid,
-                session_id: agent.session_id,
+                key: Key::claude(agent.session_id),
                 name: agent.name,
                 cwd: agent.cwd,
                 kind: agent.kind,

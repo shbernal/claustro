@@ -1,3 +1,4 @@
+use claustro::live::Key;
 mod common;
 
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ const NOW: i64 = 1_790_010_000;
 
 fn entry(id: &str, name: &str, note: &str, saved_at: i64) -> SavedEntry {
     SavedEntry {
-        session_id: id.to_owned(),
+        key: Key::claude(id),
         cwd: PathBuf::from(format!("/tmp/{}", name.split('-').next().unwrap())),
         name: name.to_owned(),
         title: None,
@@ -111,14 +112,14 @@ fn select(app: &mut App, name: &str) {
             Tab::Live => app
                 .live
                 .iter()
-                .find(|s| s.session_id == id)
+                .find(|s| s.key.session_id == id)
                 .unwrap()
                 .name
                 .clone(),
             Tab::Saved => app
                 .views
                 .iter()
-                .find(|v| v.entry.session_id == id)
+                .find(|v| v.entry.key.session_id == id)
                 .unwrap()
                 .entry
                 .name
@@ -293,7 +294,7 @@ fn saves_with_a_note() {
     assert!(matches!(app.overlay, Some(Overlay::Note { .. })));
     assert!(
         on_disk(&dir)
-            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .get(&Key::claude("bbbbbbbb-0000-4000-8000-000000000002"))
             .is_some()
     );
     for c in "read later".chars() {
@@ -303,7 +304,7 @@ fn saves_with_a_note() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         on_disk(&dir)
-            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .get(&Key::claude("bbbbbbbb-0000-4000-8000-000000000002"))
             .unwrap()
             .note,
         "read later"
@@ -345,7 +346,7 @@ fn kills_after_confirmation() {
         press(&mut app, KeyCode::Char('y')),
         Effect::Act(Action::KillWithPane {
             pid: 100,
-            session_id: "aaaaaaaa-0000-4000-8000-000000000001".to_owned(),
+            key: Key::claude("aaaaaaaa-0000-4000-8000-000000000001"),
             pane: app.selected_live().unwrap().pane.clone().unwrap(),
         })
     );
@@ -375,7 +376,7 @@ fn park_saves_then_kills() {
     ));
     assert!(
         on_disk(&dir)
-            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .get(&Key::claude("bbbbbbbb-0000-4000-8000-000000000002"))
             .is_some()
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -415,7 +416,7 @@ fn enter_on_saved_resumes_or_explains() {
     press(&mut app, KeyCode::Char('y'));
     assert!(
         on_disk(&dir)
-            .get("aaaaaaaa-0000-4000-8000-000000000001")
+            .get(&Key::claude("aaaaaaaa-0000-4000-8000-000000000001"))
             .is_none()
     );
     assert_eq!(app.views.len(), 2);
