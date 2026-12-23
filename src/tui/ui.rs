@@ -90,7 +90,7 @@ fn draw_list(frame: &mut Frame, app: &App, area: Rect) {
             "nothing matches the filter"
         } else {
             match app.tab {
-                Tab::Live => "no Claude Code session running",
+                Tab::Live => "no session running",
                 Tab::Saved => "nothing saved yet",
             }
         };
@@ -108,9 +108,10 @@ fn live_row<'a>(app: &App, session: &'a LiveSession, width: usize) -> ListItem<'
         " "
     };
     let name_width = 22.min(width / 3);
-    let rest = width.saturating_sub(name_width + 2 + 2 + 2 + 13);
+    let rest = width.saturating_sub(name_width + 7 + 2 + 2 + 2 + 13);
     ListItem::new(Line::from(vec![
         Span::styled(format!("{glyph} "), Style::new().fg(color)),
+        Span::raw(format!("{:<7}", session.key.provider.label())).cyan(),
         Span::raw(fit(&session.name, name_width)).bold(),
         Span::raw("  "),
         Span::raw(fit(&short_path(&tilde(&session.cwd), rest), rest)).dark_gray(),
@@ -122,14 +123,15 @@ fn live_row<'a>(app: &App, session: &'a LiveSession, width: usize) -> ListItem<'
 
 fn saved_row<'a>(app: &App, view: &'a SavedView, width: usize) -> ListItem<'a> {
     let (state, color) = state_label(view.state);
-    let name_width = 22.min(width / 3);
-    let fixed = 8 + name_width + 2 + 4 + 2;
+    let name_width = 16.min(width / 3);
+    let fixed = 15 + name_width + 2 + 4 + 2;
     // The note matters more than the cwd, which the name usually echoes.
     let cwd_width = if width >= fixed + 16 + 2 + 24 { 16 } else { 0 };
     let note_width = width.saturating_sub(fixed + if cwd_width > 0 { cwd_width + 2 } else { 0 });
     let note = view.entry.note.lines().next().unwrap_or("");
     let mut spans = vec![
         Span::styled(format!("{state:<7} "), Style::new().fg(color)),
+        Span::raw(format!("{:<7}", view.entry.key.provider.label())).cyan(),
         Span::raw(fit(&view.entry.name, name_width)).bold(),
         Span::raw("  "),
     ];
@@ -156,7 +158,7 @@ fn state_label(state: State) -> (&'static str, Color) {
     let color = match state {
         State::Running => Color::Green,
         State::Parked => Color::Blue,
-        State::Gone => Color::DarkGray,
+        State::Unknown | State::Gone => Color::DarkGray,
     };
     (state.label(), color)
 }
@@ -286,11 +288,15 @@ fn section<'a>(lines: &mut Vec<Line<'a>>, heading: &'a str, body: &'a str) {
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let line = match (&app.live_error, &app.notice) {
-        (Some(error), _) => Line::from(first_line(error).to_owned()).red(),
-        (None, Some(notice)) if notice.error => {
-            Line::from(first_line(&notice.text).to_owned()).red()
-        }
-        (None, Some(notice)) => Line::from(first_line(&notice.text).to_owned()).green(),
+        (Some(error), Some(notice)) => Line::from(format!(
+            "{} | {}",
+            first_line(&notice.text),
+            first_line(error)
+        ))
+        .red(),
+        (Some(error), None) => Line::from(first_line(error).to_owned()).red(),
+        (_, Some(notice)) if notice.error => Line::from(first_line(&notice.text).to_owned()).red(),
+        (_, Some(notice)) => Line::from(first_line(&notice.text).to_owned()).green(),
         (None, None) => return,
     };
     frame.render_widget(line, area);

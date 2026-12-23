@@ -198,6 +198,7 @@ impl Store {
 pub enum State {
     /// The session is in `claude agents`.
     Running,
+    Unknown,
     /// Not running, transcript present: resumable.
     Parked,
     /// Transcript missing: can only be unsaved.
@@ -209,6 +210,7 @@ impl State {
     pub fn label(self) -> &'static str {
         match self {
             State::Running => "running",
+            State::Unknown => "unknown",
             State::Parked => "parked",
             State::Gone => "gone",
         }
@@ -233,17 +235,20 @@ pub struct SavedView {
 pub fn views(
     entries: &[SavedEntry],
     live: &[LiveSession],
+    failures: &[(crate::live::Provider, String)],
     transcript: impl Fn(&Key) -> Option<Transcript>,
 ) -> Vec<SavedView> {
     let mut views: Vec<SavedView> = entries
         .iter()
         .map(|entry| {
-            let session = live.iter().find(|s| s.key == entry.key);
+            let unavailable = failures.iter().any(|(p, _)| *p == entry.key.provider);
+            let session = live.iter().find(|s| !unavailable && s.key == entry.key);
             let transcript = match session {
                 Some(session) => session.transcript.clone(),
                 None => transcript(&entry.key),
             };
             let state = match (session, &transcript) {
+                _ if unavailable => State::Unknown,
                 (Some(_), _) => State::Running,
                 (None, Some(_)) => State::Parked,
                 (None, None) => State::Gone,

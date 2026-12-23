@@ -51,3 +51,58 @@ pub fn processes(text: &str) -> HashMap<u32, Process> {
 pub fn dir() -> PathBuf {
     PathBuf::from(FIXTURES)
 }
+
+#[derive(Default)]
+pub struct Mixed {
+    pub claude_down: bool,
+    pub codex_down: bool,
+    pub exited: bool,
+    pub shared: bool,
+}
+
+impl Source for Mixed {
+    fn agents(&self) -> anyhow::Result<Vec<Agent>> {
+        if self.claude_down {
+            anyhow::bail!("missing Claude")
+        }
+        Fixture { tmux: true }.agents()
+    }
+    fn codex(&self) -> anyhow::Result<Vec<live::LiveSession>> {
+        if self.codex_down {
+            anyhow::bail!("missing locks")
+        }
+        if self.exited {
+            return Ok(vec![]);
+        }
+        let mut row = live::load(&Fixture { tmux: true })?
+            .into_iter()
+            .find(|s| s.pid == 100)
+            .unwrap();
+        row.key.provider = live::Provider::Codex;
+        row.name = "codex-thread".into();
+        row.pane = None;
+        row.writer = Some(live::Writer {
+            exclusive: !self.shared,
+            start_ticks: 123,
+        });
+        Ok(vec![row])
+    }
+    fn summary(&self, key: &live::Key) -> Option<Transcript> {
+        self.transcript(&key.session_id)
+    }
+    fn session_file(&self, pid: u32) -> Option<SessionFile> {
+        Fixture { tmux: true }.session_file(pid)
+    }
+    fn processes(&self) -> HashMap<u32, Process> {
+        Fixture { tmux: true }.processes()
+    }
+    fn environ(&self, _: u32) -> HashMap<String, String> {
+        HashMap::new()
+    }
+    fn query(&self, p: &str, a: &[&str]) -> Option<String> {
+        Fixture { tmux: true }.query(p, a)
+    }
+    fn transcript(&self, id: &str) -> Option<Transcript> {
+        Fixture { tmux: true }.transcript(id)
+    }
+}

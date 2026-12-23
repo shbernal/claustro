@@ -149,9 +149,9 @@ fn renders_the_live_tab() {
         &[
             "Live 5 · 1 busy",
             "Saved 3 · 1 running",
-            "● alpha-01",
-            "○ bravo-02",
-            "? charlie-03",
+            "● claude alpha-01",
+            "○ claude bravo-02",
+            "? claude charlie-03",
             "work:1.1",
             "★",
             "Parsing proc stat files",
@@ -188,9 +188,9 @@ fn renders_the_saved_tab() {
     assert_contains(
         &screen,
         &[
-            "running alpha-01",
-            "parked  foxtrot-06",
-            "gone    golf-07",
+            "running claude alpha-01",
+            "parked  claude foxtrot-06",
+            "gone    claude golf-07",
             "2h  Reread the ppid answer",
             "3d  tmux trick to try",
             "Keeping tmux panes open",
@@ -252,7 +252,13 @@ fn shows_errors_and_still_opens() {
     refresh(&mut app, &Fixture { tmux: true });
     assert_eq!(app.live.len(), 5);
     app.apply(tui::Snapshot {
-        live: Err("running `claude agents --json`: not found".to_owned()),
+        live: claustro::live::Scan {
+            sessions: vec![],
+            failures: vec![(
+                claustro::live::Provider::Claude,
+                "running `claude agents --json`: not found".to_owned(),
+            )],
+        },
         transcripts: Default::default(),
         at: Timestamp::from_second(NOW).unwrap(),
     });
@@ -273,7 +279,7 @@ fn enter_jumps_to_the_pane() {
     let mut app = app();
     select(&mut app, "alpha-01");
     assert!(
-        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Jump(pane)) if pane.id == "%1")
+        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Jump{pane,..}) if pane.id == "%1")
     );
     select(&mut app, "charlie-03");
     assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
@@ -408,7 +414,7 @@ fn enter_on_saved_resumes_or_explains() {
     select(&mut app, "alpha-01");
     assert!(matches!(
         press(&mut app, KeyCode::Enter),
-        Effect::Act(Action::Jump(_))
+        Effect::Act(Action::Jump { .. })
     ));
 
     press(&mut app, KeyCode::Char('u'));
@@ -482,4 +488,40 @@ fn the_list_scrolls_only_at_its_edges() {
     press(&mut app, KeyCode::Up);
     assert_eq!(app.cursor(), rows - 2);
     assert_eq!(first_row(&app), before);
+}
+
+#[test]
+fn providers_refresh_independently() {
+    use claustro::{live::Provider, saved::State};
+    let (mut app, dir) = writable_app("both");
+    let mut source = common::Mixed {
+        claude_down: true,
+        ..Default::default()
+    };
+    refresh(&mut app, &source);
+    assert_eq!(app.views[0].state, State::Unknown);
+    let key = app
+        .live
+        .iter()
+        .find(|s| s.key.provider == Provider::Codex)
+        .unwrap()
+        .key
+        .clone();
+    app.finish_note(&key, Ok("second".into()));
+    source.claude_down = false;
+    refresh(&mut app, &source);
+    assert_eq!(app.live.len(), 6);
+    app.switch_tab(Tab::Saved);
+    select(&mut app, "codex-thread");
+    source.codex_down = true;
+    refresh(&mut app, &source);
+    assert_eq!(app.selected_view().unwrap().state, State::Unknown);
+    source.codex_down = false;
+    source.exited = true;
+    refresh(&mut app, &source);
+    let view = app.selected_view().unwrap();
+    assert_eq!(view.entry.note, "second");
+    assert_eq!(view.state, State::Parked);
+    assert_eq!(view.entry.key, key);
+    std::fs::remove_dir_all(dir).unwrap();
 }

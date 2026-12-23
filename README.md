@@ -18,7 +18,7 @@ Park a Claude Code session, close its pane, come back to the answer later.
 
 </div>
 
-claustro is a terminal UI for the Claude Code sessions running on this machine, in tmux, zellij or herdr panes, kitty or other terminal windows.
+claustro is a terminal UI for the Claude Code and Codex sessions running on this machine, in tmux, zellij or herdr panes, kitty or other terminal windows.
 It lists them with the last answer each one gave, keeps a saved list with your notes, and kills, jumps to or resumes sessions.
 
 - See every running session: busy or idle, directory, pane or window, title, last prompt and last answer.
@@ -47,7 +47,7 @@ Or build it from source:
 cargo install --git https://github.com/shbernal/claustro
 ```
 
-It needs `claude` on `PATH`, and the CLI of whatever hosts your sessions: `tmux`, `zellij`, `herdr`, `kitty` (with remote control on), or `hyprctl` for other terminal windows on Hyprland.
+Use `claude` for Claude Code or `codex` for Codex on Linux, and the CLI of whatever hosts your sessions: `tmux`, `zellij`, `herdr`, `kitty` (with remote control on), or `hyprctl` for other terminal windows on Hyprland.
 It runs on Linux, macOS and Windows. Windows has no native tmux, so there claustro lists, saves and kills sessions, and prints the command to resume one.
 
 ## Quickstart
@@ -96,6 +96,7 @@ claustro list
 ```
 
 The other subcommands are `save <session> [--note TEXT]`, `unsave <session>`, `note <session> [TEXT]` and `saved`.
+Qualify a selector with `claude:` or `codex:` to resolve collisions, e.g. `claustro save codex:01a2a3`. Legacy saved entries default to Claude.
 A session is a session id or unique prefix, a name or, for `save`, a pid.
 `list` and `saved` take `--json`.
 
@@ -103,7 +104,9 @@ A session is a session id or unique prefix, a name or, for `save`, a pid.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/how-it-works-dark.svg"><img align="right" width="160" alt="A monk reading a ledger, quill set aside" src="assets/spots/how-it-works-light.svg"></picture>
 
-`claude agents --json` decides which sessions are alive.
+On Linux, claustro reads Codex writer locks and rollouts under `$CODEX_HOME` (default `~/.codex`). Live and Saved show interactive threads with their provider, last prompt and last completed answer. Jump, save, note and unsave work across providers. Discovery failures appear independently. Affected saved entries show `unknown` until discovery succeeds.
+
+`claude agents --json` decides which Claude sessions are alive.
 claustro joins each one with its per-process file in `~/.claude/sessions/`, the pane or window it runs in and the tail of its transcript.
 It reads `~/.claude/` and never writes to it.
 The saved list lives in `$XDG_DATA_HOME/claustro/saved.json` (default `~/.local/share`, on macOS too), `%APPDATA%\claustro\saved.json` on Windows, or `CLAUSTRO_DATA_DIR`.

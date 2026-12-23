@@ -124,6 +124,8 @@ pub const PANE_FORMAT: &str = "#{session_name}\t#{window_id}\t#{window_index}\t#
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSession {
+    #[serde(skip)]
+    pub writer: Option<Writer>,
     pub pid: u32,
     #[serde(flatten)]
     pub key: Key,
@@ -139,6 +141,12 @@ pub struct LiveSession {
     pub host: Option<String>,
     pub pane: Option<Pane>,
     pub transcript: Option<Transcript>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Writer {
+    pub start_ticks: u64,
+    pub exclusive: bool,
 }
 
 impl LiveSession {
@@ -158,6 +166,10 @@ impl LiveSession {
 
 /// Where the live data comes from; tests pass fixtures.
 pub trait Source {
+    fn codex(&self) -> anyhow::Result<Vec<LiveSession>> {
+        Ok(vec![])
+    }
+
     fn summary(&self, key: &Key) -> Option<Transcript> {
         match key.provider {
             Provider::Claude => self.transcript(&key.session_id),
@@ -179,6 +191,7 @@ pub trait Source {
 /// table.
 #[derive(Debug, Clone)]
 pub struct Machine {
+    pub codex: std::sync::Arc<crate::codex::Reader>,
     pub claude_home: PathBuf,
     pub transcripts: std::sync::Arc<transcript::Cache>,
 }
@@ -187,6 +200,7 @@ impl Default for Machine {
     fn default() -> Self {
         Self {
             claude_home: claude_home(),
+            codex: std::sync::Arc::new(crate::codex::Reader::new(crate::codex::home())),
             transcripts: Default::default(),
         }
     }
@@ -199,6 +213,44 @@ pub fn claude_home() -> PathBuf {
 }
 
 impl Source for Machine {
+    fn codex(&self) -> anyhow::Result<Vec<LiveSession>> {
+        Ok(self
+            .codex
+            .discover()?
+            .into_iter()
+            .map(|t| {
+                let summary = self.codex.read(&t.path, &t.meta.id);
+                LiveSession {
+                    pid: t.pid,
+                    writer: Some(Writer {
+                        start_ticks: t.start_ticks,
+                        exclusive: t.exclusive,
+                    }),
+                    name: format!("thread-{}", &t.meta.id[..8]),
+                    key: Key {
+                        provider: Provider::Codex,
+                        session_id: t.meta.id,
+                    },
+                    cwd: t.meta.cwd,
+                    kind: Kind::Interactive,
+                    status: summary.turn.unwrap_or(Status::Unknown),
+                    started_at: t.meta.timestamp,
+                    active_at: summary.modified_at.unwrap_or(t.meta.timestamp),
+                    version: t.meta.cli_version,
+                    host: None,
+                    pane: None,
+                    transcript: Some(summary),
+                }
+            })
+            .collect())
+    }
+    fn summary(&self, key: &Key) -> Option<Transcript> {
+        match key.provider {
+            Provider::Claude => self.transcript(&key.session_id),
+            Provider::Codex => self.codex.summary(&key.session_id),
+        }
+    }
+
     fn agents(&self) -> anyhow::Result<Vec<Agent>> {
         let run = |program: &str| Command::new(program).args(["agents", "--json"]).output();
         let mut output = run("claude");
@@ -322,7 +374,59 @@ pub fn processes(pid: Option<u32>, environ: bool) -> Option<sysinfo::System> {
     Some(system)
 }
 
-/// Loads and joins every source. Only a failing `claude agents` is an error.
+#[derive(Debug, Clone, Default)]
+pub struct Scan {
+    pub sessions: Vec<LiveSession>,
+    pub failures: Vec<(Provider, String)>,
+}
+impl Scan {
+    pub fn warning(&self) -> Option<String> {
+        (!self.failures.is_empty()).then(|| {
+            self.failures
+                .iter()
+                .map(|(p, e)| format!("{}: {e}", p.label()))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+    }
+}
+
+pub fn scan(source: &impl Source) -> Scan {
+    let mut scan = Scan::default();
+    for (provider, result) in [
+        (Provider::Claude, load(source)),
+        (Provider::Codex, load_codex(source)),
+    ] {
+        match result {
+            Ok(rows) => scan.sessions.extend(rows),
+            Err(e) => scan.failures.push((provider, format!("{e:#}"))),
+        }
+    }
+    scan.sessions
+        .sort_by_key(|s| std::cmp::Reverse(s.active_at));
+    scan
+}
+
+pub fn load_codex(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
+    let mut rows = source.codex()?;
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let processes = source.processes();
+    let mut queries = Queries {
+        source,
+        cache: HashMap::new(),
+    };
+    for row in &mut rows {
+        if let Some(h) = host::find(row.pid, &processes) {
+            row.host = Some(h.label());
+            row.pane = locate(&h, row.pid, &row.key, None, &processes, &mut queries);
+        }
+    }
+    Ok(rows)
+}
+
+/// Claude only, including fresh verification for Claude actions.
 pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
     let agents = source.agents()?;
     let processes = source.processes();
@@ -339,11 +443,12 @@ pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
                     .as_deref()
                     .is_none_or(|id| id == agent.session_id)
             });
+            let key = Key::claude(agent.session_id);
             let host = host::find(agent.pid, &processes);
             let pane = host
                 .as_ref()
-                .and_then(|h| locate(h, &agent, file.as_ref(), &processes, &mut queries));
-            let transcript = source.transcript(&agent.session_id);
+                .and_then(|h| locate(h, agent.pid, &key, file.as_ref(), &processes, &mut queries));
+            let transcript = source.transcript(&key.session_id);
             let started_at = Timestamp::from_millisecond(agent.started_at).unwrap_or_default();
             let active_at = [
                 Some(started_at),
@@ -358,7 +463,8 @@ pub fn load(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
             .unwrap_or_default();
             LiveSession {
                 pid: agent.pid,
-                key: Key::claude(agent.session_id),
+                key,
+                writer: None,
                 name: agent.name,
                 cwd: agent.cwd,
                 kind: agent.kind,
@@ -398,19 +504,20 @@ impl<S: Source> Queries<'_, S> {
 /// The pane or window `agent` runs in, under `host`.
 fn locate<S: Source>(
     host: &Host,
-    agent: &Agent,
+    pid: u32,
+    key: &Key,
     file: Option<&SessionFile>,
     processes: &HashMap<u32, Process>,
     queries: &mut Queries<S>,
 ) -> Option<Pane> {
-    let sole = host::sole(agent.pid, host.root, processes);
+    let sole = host::sole(pid, host.root, processes);
     match host.kind {
         HostKind::Tmux => {
             let listing = queries.get("tmux", &["list-panes", "-a", "-F", PANE_FORMAT])?;
-            resolve_pane(agent.pid, file, &parse_panes(&listing), processes)
+            resolve_pane(pid, file, &parse_panes(&listing), processes)
         }
         HostKind::Zellij => {
-            let env = queries.source.environ(agent.pid);
+            let env = queries.source.environ(pid);
             let session = env.get("ZELLIJ_SESSION_NAME")?;
             let id: u32 = env.get("ZELLIJ_PANE_ID")?.parse().ok()?;
             let listing = queries.get(
@@ -431,10 +538,8 @@ fn locate<S: Source>(
                 sole,
             })
         }
-        HostKind::Herdr => herdr(host, agent, sole, queries),
-        HostKind::Kitty => {
-            kitty(host, agent, sole, queries).or_else(|| window(host, sole, queries))
-        }
+        HostKind::Herdr => herdr(host, pid, key, sole, queries),
+        HostKind::Kitty => kitty(host, pid, sole, queries).or_else(|| window(host, sole, queries)),
         HostKind::Terminal => window(host, sole, queries),
         HostKind::Editor | HostKind::Ssh => None,
     }
@@ -442,11 +547,12 @@ fn locate<S: Source>(
 
 fn herdr<S: Source>(
     host: &Host,
-    agent: &Agent,
+    pid: u32,
+    key: &Key,
     sole: bool,
     queries: &mut Queries<S>,
 ) -> Option<Pane> {
-    let env = queries.source.environ(agent.pid);
+    let env = queries.source.environ(pid);
     let session = host::herdr_session(env.get("HERDR_SESSION").cloned().unwrap_or_default());
     // herdr's Claude integration reports the session id, which survives pane moves; the
     // pane id inherited through the environment does not.
@@ -456,7 +562,7 @@ fn herdr<S: Source>(
             host::parse_herdr_panes(&json).into_iter().find(|p| {
                 p.agent_session
                     .as_ref()
-                    .is_some_and(|s| s.value == agent.session_id)
+                    .is_some_and(|s| key.provider == Provider::Claude && s.value == key.session_id)
             })
         });
     let pane = match by_session {
@@ -493,13 +599,8 @@ fn herdr<S: Source>(
 }
 
 /// The kitty window, through kitty's remote control socket.
-fn kitty<S: Source>(
-    host: &Host,
-    agent: &Agent,
-    sole: bool,
-    queries: &mut Queries<S>,
-) -> Option<Pane> {
-    let env = queries.source.environ(agent.pid);
+fn kitty<S: Source>(host: &Host, pid: u32, sole: bool, queries: &mut Queries<S>) -> Option<Pane> {
+    let env = queries.source.environ(pid);
     let socket = env.get("KITTY_LISTEN_ON")?;
     let id: u32 = env.get("KITTY_WINDOW_ID")?.parse().ok()?;
     let listing = queries.get("kitty", &["@", "--to", socket, "ls"])?;

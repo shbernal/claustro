@@ -28,6 +28,7 @@ fn ts(secs: i64) -> Timestamp {
 
 fn live(id: &str, name: &str) -> LiveSession {
     LiveSession {
+        writer: None,
         pid: 100,
         key: Key::claude(id),
         name: name.to_owned(),
@@ -114,7 +115,7 @@ fn derived_states() {
     store.save(&live("park-1", "parked"), None, ts(20));
     store.save(&live("gone-1", "gone"), None, ts(10));
     let running = [live("run-1", "running")];
-    let views = saved::views(&store.entries, &running, |id| {
+    let views = saved::views(&store.entries, &running, &[], |id| {
         (id.session_id == "park-1").then(Transcript::default)
     });
     let states: Vec<(&str, State)> = views

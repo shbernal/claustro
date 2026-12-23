@@ -4,7 +4,7 @@ claustro is an AI-native project. All of the code is AI-generated, and contribut
 
 ## Setup
 
-claustro is a Rust crate; `rust-version` in `Cargo.toml` is the minimum toolchain. Running it needs `claude` on `PATH`, and for panes the CLI of the host: `tmux`, `zellij`, `herdr`, `kitty` or `hyprctl`.
+claustro is a Rust crate; `rust-version` in `Cargo.toml` is the minimum toolchain. Running it needs `claude` or Linux Codex, and for panes the CLI of the host: `tmux`, `zellij`, `herdr`, `kitty` or `hyprctl`.
 
 ```bash
 git clone https://github.com/shbernal/claustro.git

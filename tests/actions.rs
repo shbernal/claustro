@@ -345,3 +345,23 @@ fn resumes_in_a_new_zellij_herdr_or_kitty_tab() {
         )]
     );
 }
+
+#[test]
+fn codex_jump_checks_the_current_host() {
+    use claustro::{live, tui};
+    let mut source = common::Mixed {
+        claude_down: true,
+        ..Default::default()
+    };
+    let row = live::scan(&source).sessions.pop().unwrap();
+    let action = tui::Action::Jump {
+        key: row.key,
+        pid: row.pid,
+        pane: row.pane.unwrap(),
+    };
+    let fake = Fake::new(true);
+    tui::act(&fake, &source, &action).unwrap();
+    source.exited = true;
+    assert!(tui::act(&fake, &source, &action).is_err());
+    assert_eq!(fake.log(), ["tmux switch-client -t %1"]);
+}

@@ -29,7 +29,7 @@ impl Tab {
 /// What the background refresher delivers.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    pub live: Result<Vec<LiveSession>, String>,
+    pub live: crate::live::Scan,
     /// Transcripts of saved sessions that are not running, by session id.
     pub transcripts: HashMap<Key, Option<Transcript>>,
     pub at: Timestamp,
@@ -52,7 +52,11 @@ pub enum Effect {
 /// A side effect on sessions or tmux, run by the event loop through `actions`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Jump(Pane),
+    Jump {
+        key: Key,
+        pid: u32,
+        pane: Pane,
+    },
     Resume {
         key: Key,
         name: String,
@@ -143,6 +147,7 @@ pub struct App {
     pub overlay: Option<Overlay>,
     /// Latest error or message, shown in the status line.
     pub notice: Option<Notice>,
+    failures: Vec<(crate::live::Provider, String)>,
     pub live_error: Option<String>,
     pub refreshing: bool,
     pub loaded: bool,
@@ -169,6 +174,7 @@ impl App {
             scroll: 0,
             overlay: None,
             notice,
+            failures: vec![],
             live_error: None,
             refreshing: true,
             loaded: false,
@@ -186,19 +192,17 @@ impl App {
     }
 
     pub fn apply(&mut self, snapshot: Snapshot) {
-        match snapshot.live {
-            Ok(live) => {
-                self.live = live;
-                self.live_error = None;
-                if let Some(store) = self.store.as_mut()
-                    && store.follow_names(&self.live)
-                    && let Err(error) = store.write()
-                {
-                    self.notice = Some(Notice::error(format!("{error:#}")));
-                }
-            }
-            // Keep the last good list on screen.
-            Err(error) => self.live_error = Some(error),
+        self.live_error = snapshot.live.warning();
+        self.failures = snapshot.live.failures;
+        self.live
+            .retain(|s| self.failures.iter().any(|(p, _)| *p == s.key.provider));
+        self.live.extend(snapshot.live.sessions);
+        self.live.sort_by_key(|s| std::cmp::Reverse(s.active_at));
+        if let Some(store) = self.store.as_mut()
+            && store.follow_names(&self.live)
+            && let Err(error) = store.write()
+        {
+            self.notice = Some(Notice::error(format!("{error:#}")));
         }
         self.transcripts = snapshot.transcripts;
         self.now = snapshot.at;
@@ -210,7 +214,7 @@ impl App {
     /// Recomputes the saved views and keeps each tab's selection on its session.
     fn rebuild(&mut self) {
         let entries = self.store.as_ref().map_or(&[][..], |s| &s.entries[..]);
-        self.views = saved::views(entries, &self.live, |id| {
+        self.views = saved::views(entries, &self.live, &self.failures, |id| {
             self.transcripts.get(id).cloned().flatten()
         });
         for tab in [Tab::Live, Tab::Saved] {
@@ -250,6 +254,7 @@ impl App {
                 .enumerate()
                 .filter(|(_, s)| {
                     hit(&[
+                        s.key.provider.label(),
                         &s.name,
                         &s.cwd.to_string_lossy(),
                         s.title().unwrap_or(""),
@@ -264,6 +269,7 @@ impl App {
                 .enumerate()
                 .filter(|(_, v)| {
                     hit(&[
+                        v.entry.key.provider.label(),
                         &v.entry.name,
                         &v.entry.cwd.to_string_lossy(),
                         v.entry.title.as_deref().unwrap_or(""),
@@ -481,7 +487,11 @@ impl App {
                     return Effect::None;
                 };
                 match &session.pane {
-                    Some(pane) => Effect::Act(Action::Jump(pane.clone())),
+                    Some(pane) => Effect::Act(Action::Jump {
+                        key: session.key.clone(),
+                        pid: session.pid,
+                        pane: pane.clone(),
+                    }),
                     None => {
                         self.notice = Some(Notice::error(format!(
                             "{} runs in {}; nothing to jump to",
@@ -499,7 +509,11 @@ impl App {
                 let entry = &view.entry;
                 match view.state {
                     State::Running => match view.live.as_ref().and_then(|l| l.pane.clone()) {
-                        Some(pane) => Effect::Act(Action::Jump(pane)),
+                        Some(pane) => Effect::Act(Action::Jump {
+                            key: entry.key.clone(),
+                            pid: view.live.as_ref().unwrap().pid,
+                            pane,
+                        }),
                         None => {
                             self.notice = Some(Notice::error(format!(
                                 "{} runs in {}; nothing to jump to",
@@ -532,6 +546,12 @@ impl App {
                                 cwd: home,
                             }),
                         });
+                        Effect::None
+                    }
+                    State::Unknown => {
+                        self.notice = Some(Notice::error(
+                            "Discovery unavailable, cannot verify session".into(),
+                        ));
                         Effect::None
                     }
                     State::Gone => {
@@ -620,6 +640,10 @@ impl App {
             }
             return;
         };
+        if session.key.provider == crate::live::Provider::Codex {
+            self.notice = Some(Notice::error("Kill unavailable for Codex".into()));
+            return;
+        }
         let name = &session.name;
         let kill = Action::Kill {
             pid: session.pid,

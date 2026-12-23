@@ -63,6 +63,7 @@ fn event_loop(
         if key.kind != KeyEventKind::Press {
             continue;
         }
+        let saved = app.saved_ids();
         match app.on_key(key) {
             Effect::Quit => return Ok(None),
             Effect::Refresh => {
@@ -82,7 +83,11 @@ fn event_loop(
                 app.finish_note(&key, edited);
                 let _ = requests.send(app.saved_ids());
             }
-            Effect::None => {}
+            Effect::None => {
+                if app.saved_ids() != saved {
+                    let _ = requests.send(app.saved_ids());
+                }
+            }
         }
     }
 }
@@ -96,7 +101,21 @@ pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyho
         {
             anyhow::bail!("action unavailable for Codex")
         }
-        Action::Jump(pane) => actions::jump(runner, pane),
+        Action::Jump { key, pid, pane } => {
+            let rows = match key.provider {
+                Provider::Claude => live::load(source)?,
+                Provider::Codex => live::load_codex(source)?,
+            };
+            let current = rows
+                .iter()
+                .find(|s| s.pid == *pid && s.key == *key)
+                .and_then(|s| s.pane.as_ref())
+                .filter(|p| p.same(pane))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Session moved or exited, refresh before jumping")
+                })?;
+            actions::jump(runner, current)
+        }
         Action::Resume { key, name, cwd } => actions::resume(runner, &key.session_id, name, cwd),
         Action::Kill { pid, key } => actions::kill(runner, source, *pid, &key.session_id),
         Action::KillWithPane { pid, key, pane } => {
@@ -142,11 +161,8 @@ fn spawn_refresher(machine: Machine) -> (Sender<Vec<Key>>, Receiver<Snapshot>) {
 }
 
 pub fn load_snapshot(source: &impl Source, saved_ids: &[Key]) -> Snapshot {
-    let live = live::load(source).map_err(|error| format!("{error:#}"));
-    let running: Vec<&Key> = live
-        .as_ref()
-        .map(|l| l.iter().map(|s| &s.key).collect())
-        .unwrap_or_default();
+    let live = live::scan(source);
+    let running: Vec<&Key> = live.sessions.iter().map(|s| &s.key).collect();
     let transcripts: HashMap<Key, _> = saved_ids
         .iter()
         .filter(|id| !running.contains(id))
