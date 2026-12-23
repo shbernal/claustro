@@ -523,5 +523,20 @@ fn providers_refresh_independently() {
     assert_eq!(view.entry.note, "second");
     assert_eq!(view.state, State::Parked);
     assert_eq!(view.entry.key, key);
+    assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
+    assert!(app.notice.as_ref().unwrap().text.contains("Restore"));
+    source.exited = false;
+    let mut snapshot = tui::load_snapshot(&source, &app.saved_ids());
+    snapshot
+        .live
+        .sessions
+        .iter_mut()
+        .find(|s| s.key == key)
+        .unwrap()
+        .pid = 987;
+    app.apply(snapshot);
+    let view = app.selected_view().unwrap();
+    assert_eq!(view.live.as_ref().unwrap().pid, 987);
+    assert_eq!(view.entry.note, "second");
     std::fs::remove_dir_all(dir).unwrap();
 }

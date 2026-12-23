@@ -166,6 +166,11 @@ impl LiveSession {
 
 /// Where the live data comes from; tests pass fixtures.
 pub trait Source {
+    fn check_resume(&self, key: &Key) -> anyhow::Result<()> {
+        self.summary(key)
+            .context("Transcript missing or inaccessible")?;
+        Ok(())
+    }
     fn codex(&self) -> anyhow::Result<Vec<LiveSession>> {
         Ok(vec![])
     }
@@ -213,6 +218,19 @@ pub fn claude_home() -> PathBuf {
 }
 
 impl Source for Machine {
+    fn check_resume(&self, key: &Key) -> anyhow::Result<()> {
+        match key.provider {
+            Provider::Claude => {
+                self.summary(key)
+                    .context("Claude transcript missing or inaccessible")?;
+                Ok(())
+            }
+            #[cfg(target_os = "linux")]
+            Provider::Codex => self.codex.check_parked(&key.session_id),
+            #[cfg(not(target_os = "linux"))]
+            Provider::Codex => bail!("Codex discovery requires Linux"),
+        }
+    }
     fn codex(&self) -> anyhow::Result<Vec<LiveSession>> {
         Ok(self
             .codex

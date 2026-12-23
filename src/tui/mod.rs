@@ -94,9 +94,7 @@ fn event_loop(
 
 pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyhow::Result<Outcome> {
     match action {
-        Action::Resume { key, .. }
-        | Action::Kill { key, .. }
-        | Action::KillWithPane { key, .. }
+        Action::Kill { key, .. } | Action::KillWithPane { key, .. }
             if key.provider == Provider::Codex =>
         {
             anyhow::bail!("action unavailable for Codex")
@@ -116,7 +114,7 @@ pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyho
                 })?;
             actions::jump(runner, current)
         }
-        Action::Resume { key, name, cwd } => actions::resume(runner, &key.session_id, name, cwd),
+        Action::Resume { key, name, cwd } => actions::revisit(runner, source, key, name, cwd),
         Action::Kill { pid, key } => actions::kill(runner, source, *pid, &key.session_id),
         Action::KillWithPane { pid, key, pane } => {
             actions::kill_with_pane(runner, source, *pid, &key.session_id, pane)

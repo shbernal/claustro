@@ -137,3 +137,11 @@ Those Claude Code files are undocumented internals.
 [rust-badge]: https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fshbernal%2Fclaustro%2Fmain%2FCargo.toml&query=%24.package.rust-version&prefix=%E2%89%A5&style=for-the-badge&label=rust&logo=rust&logoColor=F0CF6A&labelColor=211A14&color=B83A26
 [license]: LICENSE
 [license-badge]: https://img.shields.io/github/license/shbernal/claustro?style=for-the-badge&logo=opensourceinitiative&logoColor=F0CF6A&labelColor=211A14&color=2D5687
+
+### Resuming a saved thread
+
+Enter checks the provider again and jumps if the thread is already running.
+Otherwise it runs `codex resume <uuid>` or `claude --resume <id>` in the
+saved directory, or prints a shell command outside a supported host. Codex
+requires the original directory, a readable rollout and no active writer.
+For Claude you can confirm using your home directory if the original is gone.

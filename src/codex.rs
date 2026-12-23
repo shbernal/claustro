@@ -33,6 +33,14 @@ pub struct Thread {
     pub meta: Metadata,
 }
 
+impl Metadata {
+    fn interactive(&self) -> bool {
+        self.source == "cli"
+            && self.originator == "codex-tui"
+            && self.thread_source.as_ref().is_none_or(|s| s == "user")
+    }
+}
+
 pub fn valid_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
@@ -123,9 +131,40 @@ impl Reader {
         Ok(index.paths.get(id).filter(|p| p.is_file()).cloned())
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn check_parked(&self, id: &str) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        if !valid_id(id) {
+            bail!("Invalid Codex thread ID")
+        }
+        let path = self
+            .path(id)?
+            .context("Codex rollout missing or inaccessible")?;
+        let meta = metadata(&path, id).context("Cannot verify Codex rollout")?;
+        if !meta.interactive() {
+            bail!("Not an interactive Codex thread")
+        }
+        let lock = self
+            .home
+            .join("thread-writer-locks")
+            .join(format!("{id}.lock"));
+        if lock.try_exists()? {
+            let inode = lock.metadata()?.ino();
+            if fs::read_to_string("/proc/locks")?
+                .lines()
+                .filter_map(linux::writer)
+                .any(|(_, i)| i == inode)
+            {
+                bail!("Codex thread has a writer, refusing duplicate resume")
+            }
+        }
+        Ok(())
+    }
     pub fn summary(&self, id: &str) -> Option<crate::transcript::Transcript> {
         let path = self.path(id).ok()??;
-        metadata(&path, id).ok()?;
+        if !metadata(&path, id).ok()?.interactive() {
+            return None;
+        }
         Some(self.read(&path, id))
     }
     pub fn read(&self, path: &Path, id: &str) -> crate::transcript::Transcript {
@@ -149,7 +188,7 @@ mod linux {
     use std::collections::HashMap;
     use std::os::unix::fs::MetadataExt;
 
-    fn writer(line: &str) -> Option<(u32, u64)> {
+    pub(super) fn writer(line: &str) -> Option<(u32, u64)> {
         let mut words = line.split_whitespace();
         words.next()?;
         if words.next()? != "FLOCK" || words.next()? != "ADVISORY" || words.next()? != "WRITE" {
@@ -263,10 +302,7 @@ mod linux {
                 continue;
             };
             let meta = metadata(&path, id)?;
-            if meta.source != "cli"
-                || meta.originator != "codex-tui"
-                || meta.thread_source.as_ref().is_some_and(|s| s != "user")
-            {
+            if !meta.interactive() {
                 continue;
             }
             let exclusive = owned

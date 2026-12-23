@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 
 use crate::host::{self, Backend, Here};
-use crate::live::{self, LiveSession, Pane, Source};
+use crate::live::{self, Key, LiveSession, Pane, Provider, Source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
@@ -17,6 +17,7 @@ pub enum Signal {
 }
 
 pub trait Runner {
+    fn available(&self, program: &str) -> bool;
     /// Runs `program` and returns its stdout; a failing exit is an error.
     fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String>;
     fn signal(&self, pid: u32, signal: Signal) -> anyhow::Result<()>;
@@ -31,6 +32,25 @@ pub trait Runner {
 pub struct System;
 
 impl Runner for System {
+    fn available(&self, program: &str) -> bool {
+        std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let path = dir.join(program);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    path.metadata()
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                }
+                #[cfg(not(unix))]
+                {
+                    ["exe", "cmd", "bat"]
+                        .iter()
+                        .any(|ext| path.with_extension(ext).is_file())
+                }
+            })
+        })
+    }
     fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String> {
         let output = Command::new(program)
             .args(args)
@@ -194,16 +214,51 @@ fn attach(here: &Here, pane: &Pane, command: String) -> Outcome {
     }
 }
 
-/// Opens `claude --resume` in `cwd` in a new tab of claustro's multiplexer or kitty,
-/// named `name`, and goes there. Elsewhere, leaves and prints the command.
-pub fn resume(
+/// Recheck ownership before opening a second process.
+pub fn revisit(
     runner: &impl Runner,
-    session_id: &str,
+    source: &impl Source,
+    key: &Key,
     name: &str,
     cwd: &Path,
 ) -> anyhow::Result<Outcome> {
+    let rows = match key.provider {
+        Provider::Claude => live::load(source)?,
+        Provider::Codex => live::load_codex(source)?,
+    };
+    let mut matching = rows.iter().filter(|s| s.key == *key);
+    if let Some(row) = matching.next() {
+        if matching.next().is_some() {
+            bail!("Multiple live instances, choose one in Live")
+        }
+        return jump(
+            runner,
+            row.pane
+                .as_ref()
+                .context("Already running without a known pane")?,
+        );
+    }
+    source.check_resume(key)?;
+    if !cwd.is_dir() {
+        bail!("Working directory unavailable: {}", cwd.display())
+    }
+    resume(runner, key, name, cwd)
+}
+
+/// Opens the provider's resume command in `cwd` in a new tab of claustro's multiplexer or kitty,
+/// named `name`, and goes there. Elsewhere, leaves and prints the command.
+pub fn resume(runner: &impl Runner, key: &Key, name: &str, cwd: &Path) -> anyhow::Result<Outcome> {
     let here = runner.here();
-    let command = format!("claude --resume {}", shell_quote(session_id));
+    let session_id = key.session_id.as_str();
+    let (program, verb) = match key.provider {
+        Provider::Claude => ("claude", "--resume"),
+        Provider::Codex if crate::codex::valid_id(session_id) => ("codex", "resume"),
+        Provider::Codex => bail!("Invalid Codex thread ID"),
+    };
+    if !runner.available(program) {
+        bail!("{program} executable unavailable on PATH")
+    }
+    let command = format!("{program} {verb} {}", shell_quote(session_id));
     let cwd_text = cwd.to_string_lossy();
     let cwd_text = cwd_text.as_ref();
     let opened = Outcome::Done(format!("resumed {name} in a new tab"));
@@ -238,7 +293,7 @@ pub fn resume(
             runner.run(
                 "zellij",
                 &[
-                    "action", "new-tab", "-n", name, "-c", cwd_text, "--", "claude", "--resume",
+                    "action", "new-tab", "-n", name, "-c", cwd_text, "--", program, verb,
                     session_id,
                 ],
             )?;
@@ -283,14 +338,16 @@ pub fn resume(
                     cwd_text,
                     "--tab-title",
                     name,
-                    "claude",
-                    "--resume",
+                    program,
+                    verb,
                     session_id,
                 ],
             )?;
             Ok(opened)
         }
-        Some(Backend::Window) | None => Ok(Outcome::Exit(resume_command(session_id, cwd))),
+        Some(Backend::Window) | None => Ok(Outcome::Exit(resume_command(
+            program, verb, session_id, cwd,
+        ))),
     }
 }
 
@@ -420,18 +477,18 @@ fn close_pane(runner: &impl Runner, pane: &Pane) -> anyhow::Result<()> {
 
 /// The command that resumes a session from the user's shell: POSIX, or PowerShell on
 /// Windows.
-pub fn resume_command(session_id: &str, cwd: &Path) -> String {
+fn resume_command(program: &str, verb: &str, session_id: &str, cwd: &Path) -> String {
     let cwd = cwd.to_string_lossy();
     if cfg!(windows) {
         // Single quotes take everything literally in PowerShell; `'` doubles.
         format!(
-            "Set-Location -LiteralPath '{}'; claude --resume '{}'",
+            "Set-Location -LiteralPath '{}'; {program} {verb} '{}'",
             cwd.replace('\'', "''"),
             session_id.replace('\'', "''")
         )
     } else {
         format!(
-            "cd {} && claude --resume {}",
+            "cd {} && {program} {verb} {}",
             shell_quote(&cwd),
             shell_quote(session_id)
         )

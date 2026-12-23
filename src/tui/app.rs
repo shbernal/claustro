@@ -531,6 +531,13 @@ impl App {
                         name: entry.name.clone(),
                         cwd: entry.cwd.clone(),
                     }),
+                    State::Parked if entry.key.provider == crate::live::Provider::Codex => {
+                        self.notice = Some(Notice::error(format!(
+                            "Restore {} before resuming Codex",
+                            entry.cwd.display()
+                        )));
+                        Effect::None
+                    }
                     State::Parked => {
                         let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
                         self.overlay = Some(Overlay::Confirm {
@@ -556,7 +563,7 @@ impl App {
                     }
                     State::Gone => {
                         self.notice = Some(Notice::error(format!(
-                            "{} has no transcript left; it can only be unsaved",
+                            "{} has no accessible transcript; it can only be unsaved",
                             entry.name
                         )));
                         Effect::None

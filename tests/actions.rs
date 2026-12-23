@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use claustro::actions::{self, Outcome, Runner, Signal};
 use claustro::host::{Backend, Here};
-use claustro::live::Pane;
+use claustro::live::{Key, Pane, Provider};
 use common::Fixture;
 
 const ALPHA: &str = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -48,6 +48,9 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn available(&self, _: &str) -> bool {
+        true
+    }
     fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String> {
         self.log
             .borrow_mut()
@@ -117,7 +120,13 @@ fn prints_the_attach_command_outside_tmux() {
 #[test]
 fn resumes_in_a_new_window() {
     let fake = Fake::new(true);
-    actions::resume(&fake, ALPHA, "alpha-01", Path::new("/tmp/my project")).unwrap();
+    actions::resume(
+        &fake,
+        &Key::claude(ALPHA),
+        "alpha-01",
+        Path::new("/tmp/my project"),
+    )
+    .unwrap();
     assert_eq!(
         fake.log(),
         [
@@ -132,7 +141,13 @@ fn resumes_in_a_new_window() {
 #[test]
 fn prints_the_resume_command_outside_tmux() {
     let fake = Fake::new(false);
-    let outcome = actions::resume(&fake, ALPHA, "alpha-01", Path::new("/tmp/it's here")).unwrap();
+    let outcome = actions::resume(
+        &fake,
+        &Key::claude(ALPHA),
+        "alpha-01",
+        Path::new("/tmp/it's here"),
+    )
+    .unwrap();
     let expected = if cfg!(windows) {
         format!("Set-Location -LiteralPath '/tmp/it''s here'; claude --resume '{ALPHA}'")
     } else {
@@ -319,11 +334,11 @@ fn jumps_to_a_kitty_or_terminal_window_from_anywhere() {
 fn resumes_in_a_new_zellij_herdr_or_kitty_tab() {
     let cwd = Path::new("/tmp/project");
     let zellij = Fake::at(Some(Backend::Zellij), "work");
-    actions::resume(&zellij, ALPHA, "alpha-01", cwd).unwrap();
+    actions::resume(&zellij, &Key::claude(ALPHA), "alpha-01", cwd).unwrap();
     let herdr = Fake::at(Some(Backend::Herdr), "");
-    actions::resume(&herdr, ALPHA, "alpha-01", cwd).unwrap();
+    actions::resume(&herdr, &Key::claude(ALPHA), "alpha-01", cwd).unwrap();
     let kitty = Fake::at(Some(Backend::Kitty), "unix:/tmp/kitty-7");
-    actions::resume(&kitty, ALPHA, "alpha-01", cwd).unwrap();
+    actions::resume(&kitty, &Key::claude(ALPHA), "alpha-01", cwd).unwrap();
     assert_eq!(
         zellij.log(),
         [format!(
@@ -363,5 +378,46 @@ fn codex_jump_checks_the_current_host() {
     tui::act(&fake, &source, &action).unwrap();
     source.exited = true;
     assert!(tui::act(&fake, &source, &action).is_err());
+    assert_eq!(fake.log(), ["tmux switch-client -t %1"]);
+}
+
+#[test]
+fn resume_exact_codex_thread() {
+    let key = Key {
+        provider: Provider::Codex,
+        session_id: ALPHA.into(),
+    };
+    let cwd = Path::new("/tmp/it's here");
+    for backend in [
+        Backend::Tmux,
+        Backend::Zellij,
+        Backend::Herdr,
+        Backend::Kitty,
+    ] {
+        let fake = Fake::at(Some(backend), "");
+        actions::resume(&fake, &key, "thread", cwd).unwrap();
+        assert!(fake.log().iter().any(|l| l.contains("/tmp/it's here")));
+        assert!(
+            fake.log()
+                .iter()
+                .any(|l| l.ends_with(&format!("codex resume {ALPHA}")))
+        );
+    }
+    let fake = Fake::new(false);
+    let outcome = actions::resume(&fake, &key, "thread", cwd).unwrap();
+    let expected = if cfg!(windows) {
+        format!("Set-Location -LiteralPath '/tmp/it''s here'; codex resume '{ALPHA}'")
+    } else {
+        format!(r"cd '/tmp/it'\''s here' && codex resume {ALPHA}")
+    };
+    assert_eq!(outcome, Outcome::Exit(expected));
+    let fake = Fake::new(true);
+    let mut source = common::Mixed {
+        codex_down: true,
+        ..Default::default()
+    };
+    assert!(actions::revisit(&fake, &source, &key, "thread", cwd).is_err());
+    source.codex_down = false;
+    actions::revisit(&fake, &source, &key, "thread", cwd).unwrap();
     assert_eq!(fake.log(), ["tmux switch-client -t %1"]);
 }
