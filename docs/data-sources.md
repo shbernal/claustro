@@ -168,3 +168,19 @@ Before any kill, claustro re-runs `claude agents --json` and refuses unless the 
 `X` and `K` also refuse unless the freshly resolved pane is the one shown and is still sole, and skip closing a pane that already closed with Claude.
 The kill is `SIGTERM`, then `SIGKILL` after 3 s if the process is still alive (not counting zombies).
 Windows has no `SIGTERM`, so there the first signal already terminates the process.
+
+## Codex on Linux
+
+With codex-cli 0.178.0, an exclusive FLOCK in /proc/locks identifies a
+candidate writer of $CODEX_HOME/thread-writer-locks/<uuid>.lock (default
+~/.codex). Inodes alone can collide. Match device and inode through
+/proc/<pid>/fd, verify the writer in fdinfo, the codex executable, interactive
+arguments and stable process start ticks. On Btrfs the device in /proc/locks
+can differ from stat. Missing discovery inputs mean unavailable.
+
+Match sessions/YYYY/MM/DD/rollout-*<uuid>.jsonl by session_meta.id, CLI
+source, codex-tui originator and user thread source when present. Resume
+retains the original header, so check the current invocation too. A process
+can retain several writers after switching threads. Each confirmed thread
+is live, but a process target needs a fresh unique writer and the same PID
+and start ticks. Neither cwd nor timestamps establish ownership.

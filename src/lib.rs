@@ -1,6 +1,7 @@
 //! List, save, kill, jump to and resume Claude Code sessions.
 
 pub mod actions;
+pub mod codex;
 pub mod host;
 pub mod live;
 pub mod saved;
