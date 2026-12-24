@@ -1,3 +1,4 @@
+use claustro::live::Key;
 mod common;
 
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ const NOW: i64 = 1_790_010_000;
 
 fn entry(id: &str, name: &str, note: &str, saved_at: i64) -> SavedEntry {
     SavedEntry {
-        session_id: id.to_owned(),
+        key: Key::claude(id),
         cwd: PathBuf::from(format!("/tmp/{}", name.split('-').next().unwrap())),
         name: name.to_owned(),
         title: None,
@@ -106,23 +107,9 @@ fn press(app: &mut App, code: KeyCode) -> Effect {
 fn select(app: &mut App, name: &str) {
     press(app, KeyCode::Home);
     for _ in 0..20 {
-        let id = app.selected_id().unwrap().to_owned();
         let current = match app.tab {
-            Tab::Live => app
-                .live
-                .iter()
-                .find(|s| s.session_id == id)
-                .unwrap()
-                .name
-                .clone(),
-            Tab::Saved => app
-                .views
-                .iter()
-                .find(|v| v.entry.session_id == id)
-                .unwrap()
-                .entry
-                .name
-                .clone(),
+            Tab::Live => &app.selected_live().unwrap().name,
+            Tab::Saved => &app.selected_view().unwrap().entry.name,
         };
         if current == name {
             return;
@@ -148,9 +135,9 @@ fn renders_the_live_tab() {
         &[
             "Live 5 · 1 busy",
             "Saved 3 · 1 running",
-            "● alpha-01",
-            "○ bravo-02",
-            "? charlie-03",
+            "● claude alpha-01",
+            "○ claude bravo-02",
+            "? claude charlie-03",
             "work:1.1",
             "★",
             "Parsing proc stat files",
@@ -187,9 +174,9 @@ fn renders_the_saved_tab() {
     assert_contains(
         &screen,
         &[
-            "running alpha-01",
-            "parked  foxtrot-06",
-            "gone    golf-07",
+            "running claude alpha-01",
+            "parked  claude foxtrot-06",
+            "gone    claude golf-07",
             "2h  Reread the ppid answer",
             "3d  tmux trick to try",
             "Keeping tmux panes open",
@@ -251,7 +238,13 @@ fn shows_errors_and_still_opens() {
     refresh(&mut app, &Fixture { tmux: true });
     assert_eq!(app.live.len(), 5);
     app.apply(tui::Snapshot {
-        live: Err("running `claude agents --json`: not found".to_owned()),
+        live: claustro::live::Scan {
+            sessions: vec![],
+            failures: vec![(
+                claustro::live::Provider::Claude,
+                "running `claude agents --json`: not found".to_owned(),
+            )],
+        },
         transcripts: Default::default(),
         at: Timestamp::from_second(NOW).unwrap(),
     });
@@ -272,7 +265,7 @@ fn enter_jumps_to_the_pane() {
     let mut app = app();
     select(&mut app, "alpha-01");
     assert!(
-        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Jump(pane)) if pane.id == "%1")
+        matches!(press(&mut app, KeyCode::Enter), Effect::Act(Action::Jump{pane,..}) if pane.id == "%1")
     );
     select(&mut app, "charlie-03");
     assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
@@ -293,7 +286,7 @@ fn saves_with_a_note() {
     assert!(matches!(app.overlay, Some(Overlay::Note { .. })));
     assert!(
         on_disk(&dir)
-            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .get(&Key::claude("bbbbbbbb-0000-4000-8000-000000000002"))
             .is_some()
     );
     for c in "read later".chars() {
@@ -303,7 +296,7 @@ fn saves_with_a_note() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         on_disk(&dir)
-            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .get(&Key::claude("bbbbbbbb-0000-4000-8000-000000000002"))
             .unwrap()
             .note,
         "read later"
@@ -345,7 +338,7 @@ fn kills_after_confirmation() {
         press(&mut app, KeyCode::Char('y')),
         Effect::Act(Action::KillWithPane {
             pid: 100,
-            session_id: "aaaaaaaa-0000-4000-8000-000000000001".to_owned(),
+            key: Key::claude("aaaaaaaa-0000-4000-8000-000000000001"),
             pane: app.selected_live().unwrap().pane.clone().unwrap(),
         })
     );
@@ -375,7 +368,7 @@ fn park_saves_then_kills() {
     ));
     assert!(
         on_disk(&dir)
-            .get("bbbbbbbb-0000-4000-8000-000000000002")
+            .get(&Key::claude("bbbbbbbb-0000-4000-8000-000000000002"))
             .is_some()
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -407,7 +400,7 @@ fn enter_on_saved_resumes_or_explains() {
     select(&mut app, "alpha-01");
     assert!(matches!(
         press(&mut app, KeyCode::Enter),
-        Effect::Act(Action::Jump(_))
+        Effect::Act(Action::Jump { .. })
     ));
 
     press(&mut app, KeyCode::Char('u'));
@@ -415,7 +408,7 @@ fn enter_on_saved_resumes_or_explains() {
     press(&mut app, KeyCode::Char('y'));
     assert!(
         on_disk(&dir)
-            .get("aaaaaaaa-0000-4000-8000-000000000001")
+            .get(&Key::claude("aaaaaaaa-0000-4000-8000-000000000001"))
             .is_none()
     );
     assert_eq!(app.views.len(), 2);
@@ -481,4 +474,91 @@ fn the_list_scrolls_only_at_its_edges() {
     press(&mut app, KeyCode::Up);
     assert_eq!(app.cursor(), rows - 2);
     assert_eq!(first_row(&app), before);
+}
+
+#[test]
+fn providers_refresh_independently() {
+    use claustro::{live::Provider, saved::State};
+    let (mut app, dir) = writable_app("both");
+    let mut source = common::Mixed {
+        claude_down: true,
+        ..Default::default()
+    };
+    refresh(&mut app, &source);
+    assert_eq!(app.views[0].state, State::Unknown);
+    let key = app
+        .live
+        .iter()
+        .find(|s| s.key.provider == Provider::Codex)
+        .unwrap()
+        .key
+        .clone();
+    app.finish_note(&key, Ok("second".into()));
+    source.claude_down = false;
+    refresh(&mut app, &source);
+    assert_eq!(app.live.len(), 6);
+    app.switch_tab(Tab::Saved);
+    select(&mut app, "codex-thread");
+    source.codex_down = true;
+    refresh(&mut app, &source);
+    assert_eq!(app.selected_view().unwrap().state, State::Unknown);
+    source.codex_down = false;
+    source.exited = true;
+    refresh(&mut app, &source);
+    let view = app.selected_view().unwrap();
+    assert_eq!(view.entry.note, "second");
+    assert_eq!(view.state, State::Parked);
+    assert_eq!(view.entry.key, key);
+    assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
+    assert!(app.notice.as_ref().unwrap().text.contains("Restore"));
+    source.exited = false;
+    let mut snapshot = tui::load_snapshot(&source, &app.saved_ids());
+    snapshot
+        .live
+        .sessions
+        .iter_mut()
+        .find(|s| s.key == key)
+        .unwrap()
+        .pid = 987;
+    app.apply(snapshot);
+    let view = app.selected_view().unwrap();
+    assert_eq!(view.live.as_ref().unwrap().pid, 987);
+    assert_eq!(view.entry.note, "second");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn codex_park_requires_a_successful_save() {
+    let (mut app, dir) = writable_app("codex-park");
+    let mut source = common::Mixed {
+        shared: true,
+        ..Default::default()
+    };
+    refresh(&mut app, &source);
+    select(&mut app, "codex-thread");
+    let key = app.selected_live().unwrap().key.clone();
+    press(&mut app, KeyCode::Char('K'));
+    assert!(app.overlay.is_none());
+    source.shared = false;
+    refresh(&mut app, &source);
+    let path = app.store.as_ref().unwrap().path.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    app.store.as_mut().unwrap().path = dir.clone();
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('K'));
+        assert_eq!(press(&mut app, KeyCode::Char('y')), Effect::None);
+        assert!(!app.is_saved(&key));
+    }
+    app.store.as_mut().unwrap().path = path;
+    press(&mut app, KeyCode::Char('K'));
+    assert!(matches!(
+        press(&mut app, KeyCode::Char('y')),
+        Effect::Act(Action::StopCodex {
+            start_ticks: 123,
+            ..
+        })
+    ));
+    app.acted(Err(anyhow::anyhow!("writer changed")));
+    assert!(on_disk(&dir).get(&key).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
 }

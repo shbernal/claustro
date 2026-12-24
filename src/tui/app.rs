@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::actions::Outcome;
 use crate::host::Backend;
-use crate::live::{LiveSession, Pane, Status};
+use crate::live::{Key, LiveSession, Pane, Status};
 use crate::saved::{self, SavedView, State, Store};
 use crate::transcript::Transcript;
 
@@ -29,9 +29,9 @@ impl Tab {
 /// What the background refresher delivers.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    pub live: Result<Vec<LiveSession>, String>,
+    pub live: crate::live::Scan,
     /// Transcripts of saved sessions that are not running, by session id.
-    pub transcripts: HashMap<String, Option<Transcript>>,
+    pub transcripts: HashMap<Key, Option<Transcript>>,
     pub at: Timestamp,
 }
 
@@ -44,7 +44,7 @@ pub enum Effect {
     Act(Action),
     /// Edit a note in `$EDITOR`, then hand it to `App::finish_note`.
     Editor {
-        session_id: String,
+        key: Key,
         text: String,
     },
 }
@@ -52,19 +52,29 @@ pub enum Effect {
 /// A side effect on sessions or tmux, run by the event loop through `actions`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Jump(Pane),
+    Jump {
+        key: Key,
+        pid: u32,
+        pane: Pane,
+    },
     Resume {
-        session_id: String,
+        key: Key,
         name: String,
         cwd: PathBuf,
     },
+    StopCodex {
+        key: Key,
+        pid: u32,
+        start_ticks: u64,
+        pane: Option<Pane>,
+    },
     Kill {
         pid: u32,
-        session_id: String,
+        key: Key,
     },
     KillWithPane {
         pid: u32,
-        session_id: String,
+        key: Key,
         pane: Pane,
     },
 }
@@ -74,7 +84,7 @@ pub enum Confirmed {
     Act(Action),
     /// Save the session (when not saved), then act.
     Park(Action),
-    Unsave(String),
+    Unsave(Key),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +95,7 @@ pub enum Overlay {
     },
     /// Single-line note editor.
     Note {
-        session_id: String,
+        key: Key,
         text: String,
     },
     /// The key bindings, `KEYS`.
@@ -103,8 +113,8 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("s", "live", "save with a note; if saved, show it in Saved"),
     ("n", "both", "edit the note; ctrl-e there opens $EDITOR"),
     ("u", "saved", "unsave"),
-    ("x", "live", "kill the Claude process, keep the pane"),
-    ("X", "live", "kill the Claude process and close its pane"),
+    ("x", "live", "kill the process, keep the pane"),
+    ("X", "live", "kill the process and close its pane"),
     ("K", "both", "park: save, then kill and close the pane"),
     ("/", "both", "filter by name, cwd, title or note"),
     ("j k ↑ ↓", "both", "move the cursor (wraps at the ends)"),
@@ -128,11 +138,11 @@ pub struct App {
     pub live: Vec<LiveSession>,
     /// `None` when the store failed to load; the error is in `notice`.
     pub store: Option<Store>,
-    pub transcripts: HashMap<String, Option<Transcript>>,
+    pub transcripts: HashMap<Key, Option<Transcript>>,
     pub views: Vec<SavedView>,
     pub now: Timestamp,
     /// Selected session id per tab, kept across refreshes.
-    selected: [Option<String>; 2],
+    selected: [Option<Key>; 2],
     cursor: [usize; 2],
     /// First visible row of each tab's list, kept between frames so the view only scrolls when the cursor reaches an edge.
     pub list_offset: [Cell<usize>; 2],
@@ -143,6 +153,7 @@ pub struct App {
     pub overlay: Option<Overlay>,
     /// Latest error or message, shown in the status line.
     pub notice: Option<Notice>,
+    failures: Vec<(crate::live::Provider, String)>,
     pub live_error: Option<String>,
     pub refreshing: bool,
     pub loaded: bool,
@@ -169,6 +180,7 @@ impl App {
             scroll: 0,
             overlay: None,
             notice,
+            failures: vec![],
             live_error: None,
             refreshing: true,
             loaded: false,
@@ -178,27 +190,25 @@ impl App {
     }
 
     /// Session ids the refresher looks transcripts up for.
-    pub fn saved_ids(&self) -> Vec<String> {
+    pub fn saved_ids(&self) -> Vec<Key> {
         self.store
             .iter()
-            .flat_map(|s| s.entries.iter().map(|e| e.session_id.clone()))
+            .flat_map(|s| s.entries.iter().map(|e| e.key.clone()))
             .collect()
     }
 
     pub fn apply(&mut self, snapshot: Snapshot) {
-        match snapshot.live {
-            Ok(live) => {
-                self.live = live;
-                self.live_error = None;
-                if let Some(store) = self.store.as_mut()
-                    && store.follow_names(&self.live)
-                    && let Err(error) = store.write()
-                {
-                    self.notice = Some(Notice::error(format!("{error:#}")));
-                }
-            }
-            // Keep the last good list on screen.
-            Err(error) => self.live_error = Some(error),
+        self.live_error = snapshot.live.warning();
+        self.failures = snapshot.live.failures;
+        self.live
+            .retain(|s| self.failures.iter().any(|(p, _)| *p == s.key.provider));
+        self.live.extend(snapshot.live.sessions);
+        self.live.sort_by_key(|s| std::cmp::Reverse(s.active_at));
+        if let Some(store) = self.store.as_mut()
+            && store.follow_names(&self.live)
+            && let Err(error) = store.write()
+        {
+            self.notice = Some(Notice::error(format!("{error:#}")));
         }
         self.transcripts = snapshot.transcripts;
         self.now = snapshot.at;
@@ -210,11 +220,11 @@ impl App {
     /// Recomputes the saved views and keeps each tab's selection on its session.
     fn rebuild(&mut self) {
         let entries = self.store.as_ref().map_or(&[][..], |s| &s.entries[..]);
-        self.views = saved::views(entries, &self.live, |id| {
+        self.views = saved::views(entries, &self.live, &self.failures, |id| {
             self.transcripts.get(id).cloned().flatten()
         });
         for tab in [Tab::Live, Tab::Saved] {
-            let ids: Vec<String> = self.rows(tab).iter().map(|r| r.0.to_owned()).collect();
+            let ids: Vec<Key> = self.rows(tab).iter().map(|r| r.0.to_owned()).collect();
             let i = tab.index();
             let position = self.selected[i]
                 .as_ref()
@@ -228,19 +238,17 @@ impl App {
         }
     }
 
-    pub fn is_saved(&self, session_id: &str) -> bool {
-        self.store
-            .as_ref()
-            .is_some_and(|s| s.get(session_id).is_some())
+    pub fn is_saved(&self, key: &Key) -> bool {
+        self.store.as_ref().is_some_and(|s| s.get(key).is_some())
     }
 
-    pub fn note(&self, session_id: &str) -> Option<&str> {
-        let note = &self.store.as_ref()?.get(session_id)?.note;
+    pub fn note(&self, key: &Key) -> Option<&str> {
+        let note = &self.store.as_ref()?.get(key)?.note;
         (!note.is_empty()).then_some(note.as_str())
     }
 
     /// The visible rows of a tab: session id and index into `live` or `views`.
-    pub fn rows(&self, tab: Tab) -> Vec<(&str, usize)> {
+    pub fn rows(&self, tab: Tab) -> Vec<(&Key, usize)> {
         let filter = self.filter[tab.index()].to_lowercase();
         let hit = |fields: &[&str]| {
             filter.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&filter))
@@ -252,13 +260,14 @@ impl App {
                 .enumerate()
                 .filter(|(_, s)| {
                     hit(&[
+                        s.key.provider.label(),
                         &s.name,
                         &s.cwd.to_string_lossy(),
                         s.title().unwrap_or(""),
-                        self.note(&s.session_id).unwrap_or(""),
+                        self.note(&s.key).unwrap_or(""),
                     ])
                 })
-                .map(|(i, s)| (s.session_id.as_str(), i))
+                .map(|(i, s)| (&s.key, i))
                 .collect(),
             Tab::Saved => self
                 .views
@@ -266,13 +275,14 @@ impl App {
                 .enumerate()
                 .filter(|(_, v)| {
                     hit(&[
+                        v.entry.key.provider.label(),
                         &v.entry.name,
                         &v.entry.cwd.to_string_lossy(),
                         v.entry.title.as_deref().unwrap_or(""),
                         &v.entry.note,
                     ])
                 })
-                .map(|(i, v)| (v.entry.session_id.as_str(), i))
+                .map(|(i, v)| (&v.entry.key, i))
                 .collect(),
         }
     }
@@ -282,17 +292,19 @@ impl App {
     }
 
     pub fn selected_id(&self) -> Option<&str> {
-        self.selected[self.tab.index()].as_deref()
+        self.selected[self.tab.index()]
+            .as_ref()
+            .map(|k| k.session_id.as_str())
     }
 
     pub fn selected_live(&self) -> Option<&LiveSession> {
-        let id = self.selected[Tab::Live.index()].as_deref()?;
-        self.live.iter().find(|s| s.session_id == id)
+        let id = self.selected[Tab::Live.index()].as_ref()?;
+        self.live.iter().find(|s| &s.key == id)
     }
 
     pub fn selected_view(&self) -> Option<&SavedView> {
-        let id = self.selected[Tab::Saved.index()].as_deref()?;
-        self.views.iter().find(|v| v.entry.session_id == id)
+        let id = self.selected[Tab::Saved.index()].as_ref()?;
+        self.views.iter().find(|v| &v.entry.key == id)
     }
 
     pub fn busy_count(&self) -> usize {
@@ -409,20 +421,17 @@ impl App {
         self.rebuild();
     }
 
-    fn on_overlay_key(&mut self, key: KeyEvent) -> Effect {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    fn on_overlay_key(&mut self, event: KeyEvent) -> Effect {
+        let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         match self.overlay.take() {
-            Some(Overlay::Confirm { message, then }) => match key.code {
+            Some(Overlay::Confirm { message, then }) => match event.code {
                 KeyCode::Char('y') | KeyCode::Enter => return self.confirmed(then),
                 KeyCode::Char('n') | KeyCode::Esc => {}
                 _ => self.overlay = Some(Overlay::Confirm { message, then }),
             },
-            Some(Overlay::Note {
-                session_id,
-                mut text,
-            }) => match key.code {
-                KeyCode::Char('e') if ctrl => return Effect::Editor { session_id, text },
-                KeyCode::Enter => self.set_note(&session_id, text),
+            Some(Overlay::Note { key, mut text }) => match event.code {
+                KeyCode::Char('e') if ctrl => return Effect::Editor { key, text },
+                KeyCode::Enter => self.set_note(&key, text),
                 KeyCode::Esc => {}
                 code => {
                     match code {
@@ -432,7 +441,7 @@ impl App {
                         KeyCode::Char(c) if !ctrl => text.push(c),
                         _ => {}
                     }
-                    self.overlay = Some(Overlay::Note { session_id, text });
+                    self.overlay = Some(Overlay::Note { key, text });
                 }
             },
             // Any key closes the help.
@@ -445,37 +454,35 @@ impl App {
         match then {
             Confirmed::Act(action) => Effect::Act(action),
             Confirmed::Park(action) => {
-                let session_id = match &action {
-                    Action::Kill { session_id, .. } | Action::KillWithPane { session_id, .. } => {
-                        session_id.clone()
-                    }
-                    _ => return Effect::Act(action),
+                let (key, pid) = match &action {
+                    Action::StopCodex { key, pid, .. }
+                    | Action::Kill { key, pid, .. }
+                    | Action::KillWithPane { key, pid, .. } => (key, pid),
+                    _ => return Effect::None,
                 };
-                // Keep the bookmark even if the kill then fails.
-                if !self.is_saved(&session_id) {
-                    let Some(session) = self
-                        .live
-                        .iter()
-                        .find(|s| s.session_id == session_id)
-                        .cloned()
-                    else {
-                        return Effect::None;
-                    };
-                    if !self.with_store(|store, now| store.save(&session, None, now)) {
-                        return Effect::None;
-                    }
+                let Some(session) = self
+                    .live
+                    .iter()
+                    .find(|s| &s.key == key && s.pid == *pid)
+                    .cloned()
+                else {
+                    self.notice = Some(Notice::error("Session changed before saving".into()));
+                    return Effect::None;
+                };
+                if !self.with_store(|store, now| store.save(&session, None, now)) {
+                    return Effect::None;
                 }
                 Effect::Act(action)
             }
-            Confirmed::Unsave(session_id) => {
+            Confirmed::Unsave(key) => {
                 let name = self
                     .store
                     .as_ref()
-                    .and_then(|s| s.get(&session_id))
+                    .and_then(|s| s.get(&key))
                     .map(|e| e.name.clone())
                     .unwrap_or_default();
                 if self.with_store(|store, _| {
-                    store.unsave(&session_id);
+                    store.unsave(&key);
                 }) {
                     self.notice = Some(Notice::info(format!("unsaved {name}")));
                 }
@@ -491,7 +498,11 @@ impl App {
                     return Effect::None;
                 };
                 match &session.pane {
-                    Some(pane) => Effect::Act(Action::Jump(pane.clone())),
+                    Some(pane) => Effect::Act(Action::Jump {
+                        key: session.key.clone(),
+                        pid: session.pid,
+                        pane: pane.clone(),
+                    }),
                     None => {
                         self.notice = Some(Notice::error(format!(
                             "{} runs in {}; nothing to jump to",
@@ -509,7 +520,11 @@ impl App {
                 let entry = &view.entry;
                 match view.state {
                     State::Running => match view.live.as_ref().and_then(|l| l.pane.clone()) {
-                        Some(pane) => Effect::Act(Action::Jump(pane)),
+                        Some(pane) => Effect::Act(Action::Jump {
+                            key: entry.key.clone(),
+                            pid: view.live.as_ref().unwrap().pid,
+                            pane,
+                        }),
                         None => {
                             self.notice = Some(Notice::error(format!(
                                 "{} runs in {}; nothing to jump to",
@@ -523,10 +538,17 @@ impl App {
                         }
                     },
                     State::Parked if entry.cwd.is_dir() => Effect::Act(Action::Resume {
-                        session_id: entry.session_id.clone(),
+                        key: entry.key.clone(),
                         name: entry.name.clone(),
                         cwd: entry.cwd.clone(),
                     }),
+                    State::Parked if entry.key.provider == crate::live::Provider::Codex => {
+                        self.notice = Some(Notice::error(format!(
+                            "Restore {} before resuming Codex",
+                            entry.cwd.display()
+                        )));
+                        Effect::None
+                    }
                     State::Parked => {
                         let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
                         self.overlay = Some(Overlay::Confirm {
@@ -537,16 +559,22 @@ impl App {
                                 home.display()
                             ),
                             then: Confirmed::Act(Action::Resume {
-                                session_id: entry.session_id.clone(),
+                                key: entry.key.clone(),
                                 name: entry.name.clone(),
                                 cwd: home,
                             }),
                         });
                         Effect::None
                     }
+                    State::Unknown => {
+                        self.notice = Some(Notice::error(
+                            "Discovery unavailable, cannot verify session".into(),
+                        ));
+                        Effect::None
+                    }
                     State::Gone => {
                         self.notice = Some(Notice::error(format!(
-                            "{} has no transcript left; it can only be unsaved",
+                            "{} has no accessible transcript; it can only be unsaved",
                             entry.name
                         )));
                         Effect::None
@@ -560,9 +588,9 @@ impl App {
         let Some(session) = self.selected_live().cloned() else {
             return;
         };
-        if self.is_saved(&session.session_id) {
+        if self.is_saved(&session.key) {
             self.filter[Tab::Saved.index()].clear();
-            self.selected[Tab::Saved.index()] = Some(session.session_id);
+            self.selected[Tab::Saved.index()] = Some(session.key);
             self.switch_tab(Tab::Saved);
             self.rebuild();
             return;
@@ -570,7 +598,7 @@ impl App {
         if self.with_store(|store, now| store.save(&session, None, now)) {
             self.notice = Some(Notice::info(format!("saved {}", session.name)));
             self.overlay = Some(Overlay::Note {
-                session_id: session.session_id,
+                key: session.key,
                 text: String::new(),
             });
         }
@@ -580,42 +608,38 @@ impl App {
         if let Some(view) = self.selected_view() {
             self.overlay = Some(Overlay::Confirm {
                 message: format!("Unsave {}? Its note is lost.", view.entry.name),
-                then: Confirmed::Unsave(view.entry.session_id.clone()),
+                then: Confirmed::Unsave(view.entry.key.clone()),
             });
         }
     }
 
     fn edit_note(&mut self) -> Effect {
-        let Some(session_id) = self.selected_id().map(str::to_owned) else {
+        let Some(key) = self.selected[self.tab.index()].clone() else {
             return Effect::None;
         };
-        let text = self.note(&session_id).unwrap_or("").to_owned();
+        let text = self.note(&key).unwrap_or("").to_owned();
         // The inline editor holds one line; a longer note goes to $EDITOR whole.
         if text.contains('\n') {
-            return Effect::Editor { session_id, text };
+            return Effect::Editor { key, text };
         }
-        self.overlay = Some(Overlay::Note { session_id, text });
+        self.overlay = Some(Overlay::Note { key, text });
         Effect::None
     }
 
     /// The result of editing a note in `$EDITOR`.
-    pub fn finish_note(&mut self, session_id: &str, edited: anyhow::Result<String>) {
+    pub fn finish_note(&mut self, key: &Key, edited: anyhow::Result<String>) {
         match edited {
-            Ok(text) => self.set_note(session_id, text),
+            Ok(text) => self.set_note(key, text),
             Err(error) => self.notice = Some(Notice::error(format!("{error:#}"))),
         }
     }
 
     /// Sets the note, saving the session first when it is only live.
-    fn set_note(&mut self, session_id: &str, text: String) {
-        let live = self
-            .live
-            .iter()
-            .find(|s| s.session_id == session_id)
-            .cloned();
+    fn set_note(&mut self, key: &Key, text: String) {
+        let live = self.live.iter().find(|s| &s.key == key).cloned();
         self.with_store(|store, now| {
-            if store.get(session_id).is_some() {
-                store.set_note(session_id, text, now);
+            if store.get(key).is_some() {
+                store.set_note(key, text, now);
             } else if let Some(session) = &live {
                 store.save(session, Some(text), now);
             }
@@ -634,10 +658,22 @@ impl App {
             }
             return;
         };
+        if self
+            .failures
+            .iter()
+            .any(|(p, _)| *p == session.key.provider)
+            || (session.key.provider == crate::live::Provider::Codex
+                && !session.writer.is_some_and(|w| w.exclusive))
+        {
+            self.notice = Some(Notice::error(
+                "Cannot verify an exclusive process. Save or jump instead.".into(),
+            ));
+            return;
+        }
         let name = &session.name;
         let kill = Action::Kill {
             pid: session.pid,
-            session_id: session.session_id.clone(),
+            key: session.key.clone(),
         };
         let (action, message) = match (&session.pane, with_pane) {
             (_, false) => (
@@ -647,7 +683,7 @@ impl App {
             (Some(pane), true) if pane.closable() => (
                 Action::KillWithPane {
                     pid: session.pid,
-                    session_id: session.session_id.clone(),
+                    key: session.key.clone(),
                     pane: pane.clone(),
                 },
                 format!("Kill {name} and close its pane {}?", pane.target),
@@ -674,8 +710,17 @@ impl App {
                 ),
             ),
         };
+        let action = match (session.key.provider, session.writer) {
+            (crate::live::Provider::Codex, Some(writer)) => Action::StopCodex {
+                key: session.key.clone(),
+                pid: session.pid,
+                start_ticks: writer.start_ticks,
+                pane: session.pane.filter(|p| with_pane && p.closable()),
+            },
+            _ => action,
+        };
         let (message, then) = if park {
-            let save = if self.is_saved(&session.session_id) {
+            let save = if self.is_saved(&session.key) {
                 ""
             } else {
                 "Save it, then: "
@@ -696,8 +741,12 @@ impl App {
             ));
             return false;
         };
-        change(store, Timestamp::now());
-        let written = store.write();
+        let mut next = store.clone();
+        change(&mut next, Timestamp::now());
+        let written = next.write();
+        if written.is_ok() {
+            *store = next
+        }
         self.rebuild();
         match written {
             Ok(()) => true,

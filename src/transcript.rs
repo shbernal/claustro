@@ -15,6 +15,8 @@ pub const ANSWER_CHARS: usize = 6000;
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transcript {
+    #[serde(skip)]
+    pub turn: Option<crate::live::Status>,
     pub path: PathBuf,
     pub title: Option<String>,
     pub last_prompt: Option<String>,
@@ -65,6 +67,13 @@ pub struct Cache {
 
 impl Cache {
     pub fn read(&self, path: &Path) -> Transcript {
+        self.cached(path, read)
+    }
+    pub(crate) fn cached(
+        &self,
+        path: &Path,
+        reader: impl FnOnce(&Path) -> Transcript,
+    ) -> Transcript {
         let stamp = std::fs::metadata(path)
             .ok()
             .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
@@ -75,7 +84,7 @@ impl Cache {
         {
             return transcript.clone();
         }
-        let transcript = read(path);
+        let transcript = reader(path);
         if let Some((len, modified)) = stamp {
             entries.insert(path.to_owned(), (len, modified, transcript.clone()));
         }
@@ -152,7 +161,7 @@ pub fn truncate(text: &str, chars: usize) -> String {
 }
 
 /// Lines of a file from last to first, read in chunks.
-struct ReverseLines<'a> {
+pub(crate) struct ReverseLines<'a> {
     file: &'a mut File,
     pos: u64,
     /// Bytes not yet split into lines; starts at `pos`.
@@ -163,7 +172,7 @@ struct ReverseLines<'a> {
 impl<'a> ReverseLines<'a> {
     const CHUNK: u64 = 256 * 1024;
 
-    fn new(file: &'a mut File) -> Self {
+    pub(crate) fn new(file: &'a mut File) -> Self {
         let pos = file.seek(SeekFrom::End(0)).unwrap_or(0);
         Self {
             file,

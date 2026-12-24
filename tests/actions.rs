@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use claustro::actions::{self, Outcome, Runner, Signal};
 use claustro::host::{Backend, Here};
-use claustro::live::Pane;
+use claustro::live::{Key, Pane, Provider};
 use common::Fixture;
 
 const ALPHA: &str = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -48,6 +48,19 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn signal_verified(
+        &self,
+        pid: u32,
+        signal: Signal,
+        verify: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        verify()?;
+        self.signal(pid, signal)
+    }
+
+    fn available(&self, _: &str) -> bool {
+        true
+    }
     fn run(&self, program: &str, args: &[&str]) -> anyhow::Result<String> {
         self.log
             .borrow_mut()
@@ -117,7 +130,13 @@ fn prints_the_attach_command_outside_tmux() {
 #[test]
 fn resumes_in_a_new_window() {
     let fake = Fake::new(true);
-    actions::resume(&fake, ALPHA, "alpha-01", Path::new("/tmp/my project")).unwrap();
+    actions::resume(
+        &fake,
+        &Key::claude(ALPHA),
+        "alpha-01",
+        Path::new("/tmp/my project"),
+    )
+    .unwrap();
     assert_eq!(
         fake.log(),
         [
@@ -132,7 +151,13 @@ fn resumes_in_a_new_window() {
 #[test]
 fn prints_the_resume_command_outside_tmux() {
     let fake = Fake::new(false);
-    let outcome = actions::resume(&fake, ALPHA, "alpha-01", Path::new("/tmp/it's here")).unwrap();
+    let outcome = actions::resume(
+        &fake,
+        &Key::claude(ALPHA),
+        "alpha-01",
+        Path::new("/tmp/it's here"),
+    )
+    .unwrap();
     let expected = if cfg!(windows) {
         format!("Set-Location -LiteralPath '/tmp/it''s here'; claude --resume '{ALPHA}'")
     } else {
@@ -319,11 +344,11 @@ fn jumps_to_a_kitty_or_terminal_window_from_anywhere() {
 fn resumes_in_a_new_zellij_herdr_or_kitty_tab() {
     let cwd = Path::new("/tmp/project");
     let zellij = Fake::at(Some(Backend::Zellij), "work");
-    actions::resume(&zellij, ALPHA, "alpha-01", cwd).unwrap();
+    actions::resume(&zellij, &Key::claude(ALPHA), "alpha-01", cwd).unwrap();
     let herdr = Fake::at(Some(Backend::Herdr), "");
-    actions::resume(&herdr, ALPHA, "alpha-01", cwd).unwrap();
+    actions::resume(&herdr, &Key::claude(ALPHA), "alpha-01", cwd).unwrap();
     let kitty = Fake::at(Some(Backend::Kitty), "unix:/tmp/kitty-7");
-    actions::resume(&kitty, ALPHA, "alpha-01", cwd).unwrap();
+    actions::resume(&kitty, &Key::claude(ALPHA), "alpha-01", cwd).unwrap();
     assert_eq!(
         zellij.log(),
         [format!(
@@ -344,4 +369,167 @@ fn resumes_in_a_new_zellij_herdr_or_kitty_tab() {
             "kitty @ --to unix:/tmp/kitty-7 launch --type=tab --cwd /tmp/project --tab-title alpha-01 claude --resume {ALPHA}"
         )]
     );
+}
+
+#[test]
+fn codex_jump_checks_the_current_host() {
+    use claustro::{live, tui};
+    let mut source = common::Mixed {
+        claude_down: true,
+        ..Default::default()
+    };
+    let row = live::scan(&source).sessions.pop().unwrap();
+    let action = tui::Action::Jump {
+        key: row.key,
+        pid: row.pid,
+        pane: row.pane.unwrap(),
+    };
+    let fake = Fake::new(true);
+    tui::act(&fake, &source, &action).unwrap();
+    source.exited = true;
+    assert!(tui::act(&fake, &source, &action).is_err());
+    assert_eq!(fake.log(), ["tmux switch-client -t %1"]);
+}
+
+#[test]
+fn resume_exact_codex_thread() {
+    let key = Key {
+        provider: Provider::Codex,
+        session_id: ALPHA.into(),
+    };
+    let cwd = Path::new("/tmp/it's here");
+    for backend in [
+        Backend::Tmux,
+        Backend::Zellij,
+        Backend::Herdr,
+        Backend::Kitty,
+    ] {
+        let fake = Fake::at(Some(backend), "");
+        actions::resume(&fake, &key, "thread", cwd).unwrap();
+        assert!(fake.log().iter().any(|l| l.contains("/tmp/it's here")));
+        assert!(
+            fake.log()
+                .iter()
+                .any(|l| l.ends_with(&format!("codex resume {ALPHA}")))
+        );
+    }
+    let fake = Fake::new(false);
+    let outcome = actions::resume(&fake, &key, "thread", cwd).unwrap();
+    let expected = if cfg!(windows) {
+        format!("Set-Location -LiteralPath '/tmp/it''s here'; codex resume '{ALPHA}'")
+    } else {
+        format!(r"cd '/tmp/it'\''s here' && codex resume {ALPHA}")
+    };
+    assert_eq!(outcome, Outcome::Exit(expected));
+    let fake = Fake::new(true);
+    let mut source = common::Mixed {
+        codex_down: true,
+        ..Default::default()
+    };
+    assert!(actions::revisit(&fake, &source, &key, "thread", cwd).is_err());
+    source.codex_down = false;
+    actions::revisit(&fake, &source, &key, "thread", cwd).unwrap();
+    assert_eq!(fake.log(), ["tmux switch-client -t %1"]);
+}
+
+fn codex_key() -> Key {
+    Key {
+        provider: Provider::Codex,
+        session_id: ALPHA.into(),
+    }
+}
+
+#[test]
+fn refuses_stale_or_ambiguous_codex_targets() {
+    let fake = Fake::new(true);
+    for source in [
+        common::Mixed {
+            shared: true,
+            ..Default::default()
+        },
+        common::Mixed {
+            exited: true,
+            ..Default::default()
+        },
+        common::Mixed {
+            codex_down: true,
+            ..Default::default()
+        },
+    ] {
+        assert!(actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None).is_err());
+    }
+    let source = common::Mixed::default();
+    for (key, pid, ticks) in [
+        (Key::claude(ALPHA), 100, 123),
+        (codex_key(), 101, 123),
+        (codex_key(), 100, 124),
+        (
+            Key {
+                provider: Provider::Codex,
+                session_id: BRAVO.into(),
+            },
+            100,
+            123,
+        ),
+    ] {
+        assert!(actions::stop_codex(&fake, &source, &key, pid, ticks, None).is_err());
+    }
+    for shown in [
+        Pane {
+            id: "%9".into(),
+            ..pane()
+        },
+        Pane {
+            shell_pid: 11,
+            ..pane()
+        },
+        Pane {
+            sole: false,
+            ..pane()
+        },
+    ] {
+        assert!(actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&shown)).is_err());
+    }
+    assert!(fake.log().is_empty());
+}
+
+#[test]
+fn codex_rechecks_before_escalating() {
+    for dies in [None, Some(31)] {
+        let mut fake = Fake::new(true);
+        fake.dies_after = dies;
+        let source = common::Mixed {
+            switch_on_retry: true,
+            ..Default::default()
+        };
+        let result = actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None);
+        assert_eq!(source.scans.get(), 2);
+        assert_eq!(result.is_ok(), dies.is_some());
+        assert_eq!(
+            fake.log()
+                .iter()
+                .filter(|l| *l != "sleep")
+                .collect::<Vec<_>>(),
+            ["Term 100"]
+        );
+    }
+    let mut fake = Fake::new(true);
+    fake.dies_after = Some(32);
+    let source = common::Mixed::default();
+    actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None).unwrap();
+    assert_eq!(source.scans.get(), 2);
+    assert!(fake.log().contains(&"Kill 100".into()));
+}
+
+#[test]
+fn codex_only_closes_the_same_empty_shell() {
+    for emptied in [true, false] {
+        let fake = Fake::new(true);
+        let source = common::Mixed {
+            emptied,
+            ..Default::default()
+        };
+        actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&pane())).unwrap();
+        assert_eq!(fake.log().contains(&"tmux kill-pane -t %1".into()), emptied);
+    }
 }

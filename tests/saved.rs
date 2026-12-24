@@ -1,3 +1,4 @@
+use claustro::live::Key;
 use std::path::PathBuf;
 
 use claustro::live::{Kind, LiveSession, Status};
@@ -27,8 +28,9 @@ fn ts(secs: i64) -> Timestamp {
 
 fn live(id: &str, name: &str) -> LiveSession {
     LiveSession {
+        writer: None,
         pid: 100,
-        session_id: id.to_owned(),
+        key: Key::claude(id),
         name: name.to_owned(),
         cwd: PathBuf::from("/tmp/project"),
         kind: Kind::Interactive,
@@ -59,7 +61,7 @@ fn round_trip_and_update() {
     store.write().unwrap();
 
     let mut store = Store::load(&dir.0).unwrap();
-    let entry = store.get("aaaa-1").unwrap();
+    let entry = store.get(&Key::claude("aaaa-1")).unwrap();
     assert_eq!(entry.note, "check\nthis");
     assert_eq!(entry.title.as_deref(), Some("A title"));
     assert_eq!(entry.saved_at, ts(10));
@@ -68,13 +70,13 @@ fn round_trip_and_update() {
     store.save(&live("aaaa-1", "alpha"), Some("done".to_owned()), ts(20));
     store.save(&live("aaaa-1", "alpha"), None, ts(30));
     assert_eq!(store.entries.len(), 1);
-    let entry = store.get("aaaa-1").unwrap();
+    let entry = store.get(&Key::claude("aaaa-1")).unwrap();
     assert_eq!(
         (entry.note.as_str(), entry.saved_at, entry.updated_at),
         ("done", ts(10), ts(30))
     );
 
-    assert!(store.unsave("aaaa-1").is_some());
+    assert!(store.unsave(&Key::claude("aaaa-1")).is_some());
     store.write().unwrap();
     assert!(Store::load(&dir.0).unwrap().entries.is_empty());
 }
@@ -113,8 +115,8 @@ fn derived_states() {
     store.save(&live("park-1", "parked"), None, ts(20));
     store.save(&live("gone-1", "gone"), None, ts(10));
     let running = [live("run-1", "running")];
-    let views = saved::views(&store.entries, &running, |id| {
-        (id == "park-1").then(Transcript::default)
+    let views = saved::views(&store.entries, &running, &[], |id| {
+        (id.session_id == "park-1").then(Transcript::default)
     });
     let states: Vec<(&str, State)> = views
         .iter()
@@ -137,15 +139,12 @@ fn derived_states() {
 
 #[test]
 fn resolution() {
-    let c = |session_id, name, pid| Candidate {
-        session_id,
-        name,
-        pid,
-    };
+    let keys = ["abc123", "abd456", "xyz789"].map(Key::claude);
+    let c = |key, name, pid| Candidate { key, name, pid };
     let candidates = [
-        c("abc123", "web-1", Some(41)),
-        c("abd456", "web-1", Some(42)),
-        c("xyz789", "api", None),
+        c(&keys[0], "web-1", Some(41)),
+        c(&keys[1], "web-1", Some(42)),
+        c(&keys[2], "api", None),
     ];
     assert_eq!(saved::resolve("abd456", &candidates).unwrap(), 1);
     assert_eq!(saved::resolve("42", &candidates).unwrap(), 1);
@@ -173,9 +172,12 @@ fn saved_names_follow_the_running_session() {
 
     assert!(!store.follow_names(&[live("aaaa-1", "alpha-35")]));
     assert!(store.follow_names(&[live("aaaa-1", "alpha-b9")]));
-    assert_eq!(store.get("aaaa-1").unwrap().name, "alpha-b9");
-    assert_eq!(store.get("aaaa-1").unwrap().updated_at, ts(10));
-    assert_eq!(store.get("bbbb-2").unwrap().name, "bravo-01");
+    assert_eq!(store.get(&Key::claude("aaaa-1")).unwrap().name, "alpha-b9");
+    assert_eq!(
+        store.get(&Key::claude("aaaa-1")).unwrap().updated_at,
+        ts(10)
+    );
+    assert_eq!(store.get(&Key::claude("bbbb-2")).unwrap().name, "bravo-01");
 }
 
 #[test]
@@ -192,4 +194,41 @@ fn adopts_a_saved_list_from_the_old_directory_once() {
     assert!(!legacy.exists());
     assert_eq!(saved::adopt(&legacy, &dir).unwrap(), None);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_and_same_id_across_providers() {
+    let dir = TempDir::new("providers");
+    let mut store = Store::load(&dir.0).unwrap();
+    let mut session = live("abc123", "same");
+    store.save(&session, Some("first".into()), ts(1));
+    store.write().unwrap();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+    json["entries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("provider");
+    std::fs::write(&store.path, json.to_string()).unwrap();
+    let mut store = Store::load(&dir.0).unwrap();
+    session.key.provider = claustro::live::Provider::Codex;
+    store.save(&session, None, ts(2));
+    store.set_note(&session.key, "second".into(), ts(3));
+    store.write().unwrap();
+    let store = Store::load(&dir.0).unwrap();
+    assert_eq!(store.get(&Key::claude("abc123")).unwrap().note, "first");
+    assert_eq!(store.get(&session.key).unwrap().note, "second");
+    let candidates: Vec<_> = store
+        .entries
+        .iter()
+        .map(|e| Candidate {
+            key: &e.key,
+            name: &e.name,
+            pid: None,
+        })
+        .collect();
+    for q in ["same", "abc", "abc123"] {
+        assert!(saved::resolve(q, &candidates).is_err())
+    }
+    assert_eq!(saved::resolve("codex:abc", &candidates).unwrap(), 1);
 }

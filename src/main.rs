@@ -3,11 +3,11 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use claustro::live::{self, LiveSession, Machine, Source};
+use claustro::live::{self, Machine, Source};
 use claustro::saved::{self, Candidate, Store};
 use jiff::Timestamp;
 
-/// List, save, kill, jump to and resume Claude Code sessions.
+/// List, save, kill, jump to and resume Claude Code and Codex sessions.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -20,7 +20,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Claude Code sessions running now, most recently active first.
+    /// Claude Code and Codex sessions running now, most recently active first.
     List {
         /// Print JSON instead of text.
         #[arg(long)]
@@ -84,7 +84,11 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::List { json }) => {
-            let sessions = live::load(&machine)?;
+            let scan = live::scan(&machine);
+            if let Some(warning) = scan.warning() {
+                eprintln!("claustro: {warning}")
+            }
+            let sessions = scan.sessions;
             let mut store = Store::load(&cli.data_dir)?;
             if store.follow_names(&sessions) {
                 store.write()?;
@@ -95,13 +99,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let mut out = String::new();
             for session in &sessions {
                 let status = session.status.label();
-                let mark = if store.get(&session.session_id).is_some() {
+                let mark = if store.get(&session.key).is_some() {
                     saved::SAVED_MARK
                 } else {
                     " "
                 };
                 out += &format!(
-                    "{status:<7} {mark} {:<24}  {:<36}  {:<10}  {}\n",
+                    "{:<6} {status:<7} {mark} {:<24}  {:<36}  {:<10}  {}\n",
+                    session.key.provider.label(),
                     session.name,
                     live::tilde(&session.cwd),
                     session.place(),
@@ -112,18 +117,36 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Command::Save { session, note }) => {
             let mut store = Store::load(&cli.data_dir)?;
-            let sessions = live::load(&machine)?;
-            match resolve_live(&session, &sessions) {
-                Ok(live) => store.save(live, note, now),
-                Err(live_error) => {
-                    // A saved session that is no longer running can still get its note updated.
-                    let Ok(id) = resolve_saved(&session, &store) else {
-                        return Err(live_error);
-                    };
-                    if let Some(note) = note {
-                        store.set_note(&id, note, now);
-                    }
-                }
+            let scan = live::scan(&machine);
+            if let Some(warning) = scan.warning() {
+                eprintln!("claustro: {warning}")
+            }
+            let sessions = scan.sessions;
+            let mut candidates: Vec<_> = sessions
+                .iter()
+                .map(|s| Candidate {
+                    key: &s.key,
+                    name: &s.name,
+                    pid: Some(s.pid),
+                })
+                .collect();
+            candidates.extend(
+                store
+                    .entries
+                    .iter()
+                    .filter(|e| !sessions.iter().any(|s| s.key == e.key))
+                    .map(|e| Candidate {
+                        key: &e.key,
+                        name: &e.name,
+                        pid: None,
+                    }),
+            );
+            let index = saved::resolve(&session, &candidates)?;
+            if let Some(live) = sessions.get(index) {
+                store.save(live, note, now)
+            } else if let Some(note) = note {
+                let key = candidates[index].key.clone();
+                store.set_note(&key, note, now);
             }
             store.write()
         }
@@ -144,12 +167,18 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             store.write()
         }
         Some(Command::Saved { json }) => {
-            let sessions = live::load(&machine)?;
+            let scan = live::scan(&machine);
+            if let Some(warning) = scan.warning() {
+                eprintln!("claustro: {warning}")
+            }
+            let sessions = scan.sessions;
             let mut store = Store::load(&cli.data_dir)?;
             if store.follow_names(&sessions) {
                 store.write()?;
             }
-            let views = saved::views(&store.entries, &sessions, |id| machine.transcript(id));
+            let views = saved::views(&store.entries, &sessions, &scan.failures, |id| {
+                machine.summary(id)
+            });
             if json {
                 return emit(serde_json::to_string_pretty(&views)? + "\n");
             }
@@ -157,7 +186,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             for view in &views {
                 let state = view.state.label();
                 out += &format!(
-                    "{state:<7}  {:<24}  {:<36}  {:>4}  {}\n",
+                    "{:<6} {state:<7}  {:<24}  {:<36}  {:>4}  {}\n",
+                    view.entry.key.provider.label(),
                     view.entry.name,
                     live::tilde(&view.entry.cwd),
                     claustro::age(view.entry.saved_at, now),
@@ -172,38 +202,24 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 /// The saved list with names brought up to date when the live list can be read.
 fn load_store(dir: &std::path::Path, machine: &Machine) -> anyhow::Result<Store> {
     let mut store = Store::load(dir)?;
-    if let Ok(sessions) = live::load(machine)
-        && store.follow_names(&sessions)
-    {
+    if store.follow_names(&live::scan(machine).sessions) {
         store.write()?;
     }
     Ok(store)
 }
 
-fn resolve_live<'a>(query: &str, sessions: &'a [LiveSession]) -> anyhow::Result<&'a LiveSession> {
-    let candidates: Vec<Candidate> = sessions
-        .iter()
-        .map(|s| Candidate {
-            session_id: &s.session_id,
-            name: &s.name,
-            pid: Some(s.pid),
-        })
-        .collect();
-    Ok(&sessions[saved::resolve(query, &candidates)?])
-}
-
-fn resolve_saved(query: &str, store: &Store) -> anyhow::Result<String> {
+fn resolve_saved(query: &str, store: &Store) -> anyhow::Result<live::Key> {
     let candidates: Vec<Candidate> = store
         .entries
         .iter()
         .map(|e| Candidate {
-            session_id: &e.session_id,
+            key: &e.key,
             name: &e.name,
             pid: None,
         })
         .collect();
     let index = saved::resolve(query, &candidates).context("among saved sessions")?;
-    Ok(store.entries[index].session_id.clone())
+    Ok(store.entries[index].key.clone())
 }
 
 /// Writes to stdout; a closed pipe (`| head`) is not an error.

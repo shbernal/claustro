@@ -1,7 +1,7 @@
 //! The saved-for-later list: `$XDG_DATA_HOME/claustro/saved.json`.
 //!
 //! An entry keeps what is needed to resume and recognise a session after its process
-//! and pane are gone. Live data is joined at display time, matched on `sessionId`.
+//! and pane are gone. Live data is joined at display time, matched on provider and session ID.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,13 +10,14 @@ use anyhow::{Context, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::live::LiveSession;
+use crate::live::{Key, LiveSession};
 use crate::transcript::Transcript;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedEntry {
-    pub session_id: String,
+    #[serde(flatten)]
+    pub key: Key,
     pub cwd: PathBuf,
     pub name: String,
     /// The transcript title when saved.
@@ -31,7 +32,7 @@ pub struct SavedEntry {
 impl SavedEntry {
     pub fn from_live(session: &LiveSession, note: String, now: Timestamp) -> Self {
         Self {
-            session_id: session.session_id.clone(),
+            key: session.key.clone(),
             cwd: session.cwd.clone(),
             name: session.name.clone(),
             title: session.title().map(str::to_owned),
@@ -133,18 +134,14 @@ impl Store {
         result.with_context(|| format!("writing {}", self.path.display()))
     }
 
-    pub fn get(&self, session_id: &str) -> Option<&SavedEntry> {
-        self.entries.iter().find(|e| e.session_id == session_id)
+    pub fn get(&self, key: &Key) -> Option<&SavedEntry> {
+        self.entries.iter().find(|e| &e.key == key)
     }
 
     /// Saves a live session, or updates the entry when it is already saved. `note: None`
     /// keeps an existing note.
     pub fn save(&mut self, session: &LiveSession, note: Option<String>, now: Timestamp) {
-        match self
-            .entries
-            .iter_mut()
-            .find(|e| e.session_id == session.session_id)
-        {
+        match self.entries.iter_mut().find(|e| e.key == session.key) {
             Some(entry) => {
                 entry.cwd = session.cwd.clone();
                 entry.name = session.name.clone();
@@ -169,7 +166,7 @@ impl Store {
     pub fn follow_names(&mut self, live: &[LiveSession]) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
-            if let Some(session) = live.iter().find(|s| s.session_id == entry.session_id)
+            if let Some(session) = live.iter().find(|s| s.key == entry.key)
                 && session.name != entry.name
             {
                 entry.name = session.name.clone();
@@ -179,8 +176,8 @@ impl Store {
         changed
     }
 
-    pub fn set_note(&mut self, session_id: &str, note: String, now: Timestamp) -> bool {
-        match self.entries.iter_mut().find(|e| e.session_id == session_id) {
+    pub fn set_note(&mut self, key: &Key, note: String, now: Timestamp) -> bool {
+        match self.entries.iter_mut().find(|e| &e.key == key) {
             Some(entry) => {
                 entry.note = note;
                 entry.updated_at = now;
@@ -190,11 +187,8 @@ impl Store {
         }
     }
 
-    pub fn unsave(&mut self, session_id: &str) -> Option<SavedEntry> {
-        let index = self
-            .entries
-            .iter()
-            .position(|e| e.session_id == session_id)?;
+    pub fn unsave(&mut self, key: &Key) -> Option<SavedEntry> {
+        let index = self.entries.iter().position(|e| &e.key == key)?;
         Some(self.entries.remove(index))
     }
 }
@@ -204,6 +198,7 @@ impl Store {
 pub enum State {
     /// The session is in `claude agents`.
     Running,
+    Unknown,
     /// Not running, transcript present: resumable.
     Parked,
     /// Transcript missing: can only be unsaved.
@@ -215,6 +210,7 @@ impl State {
     pub fn label(self) -> &'static str {
         match self {
             State::Running => "running",
+            State::Unknown => "unknown",
             State::Parked => "parked",
             State::Gone => "gone",
         }
@@ -239,17 +235,20 @@ pub struct SavedView {
 pub fn views(
     entries: &[SavedEntry],
     live: &[LiveSession],
-    transcript: impl Fn(&str) -> Option<Transcript>,
+    failures: &[(crate::live::Provider, String)],
+    transcript: impl Fn(&Key) -> Option<Transcript>,
 ) -> Vec<SavedView> {
     let mut views: Vec<SavedView> = entries
         .iter()
         .map(|entry| {
-            let session = live.iter().find(|s| s.session_id == entry.session_id);
+            let unavailable = failures.iter().any(|(p, _)| *p == entry.key.provider);
+            let session = live.iter().find(|s| !unavailable && s.key == entry.key);
             let transcript = match session {
                 Some(session) => session.transcript.clone(),
-                None => transcript(&entry.session_id),
+                None => transcript(&entry.key),
             };
             let state = match (session, &transcript) {
+                _ if unavailable => State::Unknown,
                 (Some(_), _) => State::Running,
                 (None, Some(_)) => State::Parked,
                 (None, None) => State::Gone,
@@ -268,7 +267,7 @@ pub fn views(
 
 /// Something a session can be picked by.
 pub struct Candidate<'a> {
-    pub session_id: &'a str,
+    pub key: &'a Key,
     pub name: &'a str,
     pub pid: Option<u32>,
 }
@@ -276,6 +275,10 @@ pub struct Candidate<'a> {
 /// Picks one candidate by exact session id, pid, exact name or unique id prefix, in that
 /// order. Returns its index.
 pub fn resolve(query: &str, candidates: &[Candidate]) -> anyhow::Result<usize> {
+    let (provider, query) = match query.split_once(':') {
+        Some((p @ ("claude" | "codex"), q)) => (Some(p), q),
+        _ => (None, query),
+    };
     let pick = |matches: Vec<usize>, what: &str| -> anyhow::Result<Option<usize>> {
         match matches.as_slice() {
             [] => Ok(None),
@@ -283,7 +286,14 @@ pub fn resolve(query: &str, candidates: &[Candidate]) -> anyhow::Result<usize> {
             many => {
                 let list: Vec<String> = many
                     .iter()
-                    .map(|&i| format!("  {}  {}", candidates[i].session_id, candidates[i].name))
+                    .map(|&i| {
+                        format!(
+                            "  {}:{}  {}",
+                            candidates[i].key.provider.label(),
+                            candidates[i].key.session_id,
+                            candidates[i].name
+                        )
+                    })
                     .collect();
                 bail!("{what} {query:?} is ambiguous:\n{}", list.join("\n"))
             }
@@ -291,11 +301,14 @@ pub fn resolve(query: &str, candidates: &[Candidate]) -> anyhow::Result<usize> {
     };
     let find = |f: &dyn Fn(&Candidate) -> bool| -> Vec<usize> {
         (0..candidates.len())
-            .filter(|&i| f(&candidates[i]))
+            .filter(|&i| {
+                provider.is_none_or(|p| candidates[i].key.provider.label() == p)
+                    && f(&candidates[i])
+            })
             .collect()
     };
     let pid: Option<u32> = query.parse().ok();
-    if let Some(i) = pick(find(&|c| c.session_id == query), "session id")? {
+    if let Some(i) = pick(find(&|c| c.key.session_id == query), "session id")? {
         return Ok(i);
     }
     if let Some(i) = pick(find(&|c| pid.is_some() && c.pid == pid), "pid")? {
@@ -305,7 +318,7 @@ pub fn resolve(query: &str, candidates: &[Candidate]) -> anyhow::Result<usize> {
         return Ok(i);
     }
     if !query.is_empty()
-        && let Some(i) = pick(find(&|c| c.session_id.starts_with(query)), "id prefix")?
+        && let Some(i) = pick(find(&|c| c.key.session_id.starts_with(query)), "id prefix")?
     {
         return Ok(i);
     }

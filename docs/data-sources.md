@@ -168,3 +168,37 @@ Before any kill, claustro re-runs `claude agents --json` and refuses unless the 
 `X` and `K` also refuse unless the freshly resolved pane is the one shown and is still sole, and skip closing a pane that already closed with Claude.
 The kill is `SIGTERM`, then `SIGKILL` after 3 s if the process is still alive (not counting zombies).
 Windows has no `SIGTERM`, so there the first signal already terminates the process.
+
+## Codex on Linux
+
+With codex-cli 0.178.0, an exclusive FLOCK in /proc/locks identifies a
+candidate writer of $CODEX_HOME/thread-writer-locks/<uuid>.lock (default
+~/.codex). Inodes alone can collide. Match device and inode through
+/proc/<pid>/fd, verify the writer in fdinfo, the codex executable, interactive
+arguments and stable process start ticks. On Btrfs the device in /proc/locks
+can differ from stat. Missing discovery inputs mean unavailable.
+
+Match sessions/YYYY/MM/DD/rollout-*<uuid>.jsonl by session_meta.id, CLI
+source, codex-tui originator and user thread source when present. Resume
+retains the original header, so check the current invocation too. A process
+can retain several writers after switching threads. Each confirmed thread
+is live, but a process target needs a fresh unique writer and the same PID
+and start ticks. Neither cwd nor timestamps establish ownership.
+
+Codex 0.178.0 writes response_item messages with input_text blocks marked
+user.text in internal_chat_message_metadata_passthrough.content_item_kinds.
+Other kinds include injected instructions and environment context. Only
+assistant final_answer output_text contributes to the 6,000-character
+preview. Read backwards across task_started (busy), task_complete (idle)
+and turn_aborted (unknown) events so an unfinished turn keeps the previous
+answer. Thread ID supplies a stable title and session_meta supplies cwd.
+The reader indexes rollout paths on demand and caches summaries by file size
+and modification time.
+
+Codex process actions require a controlling terminal. Before TERM and again
+before KILL, open a Linux pidfd, recheck the selected UUID, PID, start ticks
+and unique writer, then signal through that descriptor. A changed or
+unreadable writer stops escalation. X and K also check the pane and sole
+process before signaling. Once the process exits, close only a matching
+pane whose original shell has no children. Host queries and pane close are
+separate operations, so changes after the last query can still race a close.

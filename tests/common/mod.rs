@@ -51,3 +51,71 @@ pub fn processes(text: &str) -> HashMap<u32, Process> {
 pub fn dir() -> PathBuf {
     PathBuf::from(FIXTURES)
 }
+
+#[derive(Default)]
+pub struct Mixed {
+    pub claude_down: bool,
+    pub codex_down: bool,
+    pub exited: bool,
+    pub shared: bool,
+    pub switch_on_retry: bool,
+    pub scans: std::cell::Cell<usize>,
+    pub emptied: bool,
+    pub tables: std::cell::Cell<usize>,
+}
+
+impl Source for Mixed {
+    fn agents(&self) -> anyhow::Result<Vec<Agent>> {
+        if self.claude_down {
+            anyhow::bail!("missing Claude")
+        }
+        Fixture { tmux: true }.agents()
+    }
+    fn codex(&self) -> anyhow::Result<Vec<live::LiveSession>> {
+        self.scans.set(self.scans.get() + 1);
+        if self.switch_on_retry && self.scans.get() > 1 {
+            return Ok(vec![]);
+        }
+        if self.codex_down {
+            anyhow::bail!("missing locks")
+        }
+        if self.exited {
+            return Ok(vec![]);
+        }
+        let mut row = live::load(&Fixture { tmux: true })?
+            .into_iter()
+            .find(|s| s.pid == 100)
+            .unwrap();
+        row.key.provider = live::Provider::Codex;
+        row.name = "codex-thread".into();
+        row.pane = None;
+        row.writer = Some(live::Writer {
+            exclusive: !self.shared,
+            start_ticks: 123,
+        });
+        Ok(vec![row])
+    }
+    fn summary(&self, key: &live::Key) -> Option<Transcript> {
+        self.transcript(&key.session_id)
+    }
+    fn session_file(&self, pid: u32) -> Option<SessionFile> {
+        Fixture { tmux: true }.session_file(pid)
+    }
+    fn processes(&self) -> HashMap<u32, Process> {
+        self.tables.set(self.tables.get() + 1);
+        let mut table = Fixture { tmux: true }.processes();
+        if self.emptied && self.tables.get() > 1 {
+            table.remove(&100);
+        }
+        table
+    }
+    fn environ(&self, _: u32) -> HashMap<String, String> {
+        HashMap::new()
+    }
+    fn query(&self, p: &str, a: &[&str]) -> Option<String> {
+        Fixture { tmux: true }.query(p, a)
+    }
+    fn transcript(&self, id: &str) -> Option<Transcript> {
+        Fixture { tmux: true }.transcript(id)
+    }
+}
