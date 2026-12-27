@@ -199,6 +199,11 @@ Codex process actions require a controlling terminal. Before TERM and again
 before KILL, open a Linux pidfd, recheck the selected UUID, PID, start ticks
 and unique writer, then signal through that descriptor. A changed or
 unreadable writer stops escalation. X and K also check the pane and sole
-process before signaling. Once the process exits, close only a matching
-pane whose original shell has no children. Host queries and pane close are
+process before signaling. Codex 0.180.0 can leave Kitty keyboard
+reporting enabled on TERM. Claustro pins the foreground writer's PTY before
+signaling and pops the keyboard flags after exit once the original parent
+regains the foreground. This writes terminal controls to the output side only.
+X and K close only a matching pane whose original shell has no children.
+A busy shell gets five retries at 100 ms intervals for prompt helpers to exit.
+A changed or unverified pane stops the retries. Host queries and pane close are
 separate operations, so changes after the last query can still race a close.
