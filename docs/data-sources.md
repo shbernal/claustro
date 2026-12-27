@@ -1,6 +1,6 @@
 # Data sources
 
-What claustro reads from Claude Code and the programs hosting it, and how it joins them.
+What claustro reads from Claude Code, Codex and their terminal hosts, and how it joins them.
 Checked against Claude Code 2.1.286; each host below names the version it was checked against.
 
 None of the Claude Code files are documented interfaces.
@@ -65,14 +65,14 @@ A saved session counts as parked while its transcript exists, and gone once it d
 
 The program a Claude process runs under. Code: `src/host.rs`, located in `src/live.rs`, driven in `src/actions.rs`.
 
-Walk the Claude pid's ancestors through the process table (`sysinfo`: `/proc` on Linux, `libproc` on macOS); the nearest ancestor whose process name claustro knows is the host.
+Walk the session process’s ancestors through the process table (`sysinfo`: `/proc` on Linux, `libproc` on macOS); the nearest ancestor whose process name claustro knows is the host.
 Names compare without case or `.exe`: `tmux: server`, `zellij`, `herdr`, `kitty`, terminal emulators (`alacritty`, `foot`, `ghostty`, …), editors (`code`, `zed`, `nvim`, …), `sshd`.
 The host's child on that walk is the pane's or window's own process.
 A session with no known host shows `-`; an editor or ssh host is shown but cannot be jumped to.
 
 The nearest host wins because environment variables leak: a tmux server started from a zellij pane passes `ZELLIJ_*` on to every tmux pane.
 
-A pane is sole, so `X` and `K` may close it, when its own process is Claude (a tab opened by resume), or when Claude is the only child of it.
+A pane qualifies for closure with `X` or `K` when the selected process is the pane’s root process or its only direct child.
 
 Where claustro itself runs is found the same way, from its own pid and environment.
 It decides how `Enter` acts:
@@ -81,9 +81,9 @@ It decides how `Enter` acts:
   Outside any multiplexer, claustro quits and prints the attach command.
   Inside another one, it shows that command and stays, so one multiplexer does not nest in the other.
 - Jump to a kitty or terminal window: from anywhere.
-- Resume: in a new tab of claustro's own multiplexer or kitty; elsewhere, quit and print `cd <dir> && claude --resume <id>`.
+- Resume: in a new tab of claustro's own multiplexer or kitty; elsewhere, quit and print the resume command. The examples below use Claude Code. For Codex, substitute `codex resume <uuid>` and keep the original directory.
 
-`claude --resume <sessionId>` finds the transcript from any directory (checked on 2.1.337), so a parked session whose directory is gone resumes from `$HOME`.
+`claude --resume <sessionId>` finds the transcript from any directory (checked on 2.1.337), so a parked session whose directory is gone can resume from `$HOME` after confirmation.
 
 ### tmux
 
@@ -162,35 +162,35 @@ Without a socket, a kitty window falls back to the window manager, like any term
 A terminal whose process owns exactly one window gets that window; one process serving several windows (kitty, ghostty) cannot be told apart by pid, and gets none.
 Jump is `hyprctl dispatch focuswindow address:<address>`. A window is never closed: that would close the terminal.
 
-## Killing
+## Stopping Claude Code
 
-Before any kill, claustro re-runs `claude agents --json` and refuses unless the pid still belongs to the same `sessionId`.
+Before stopping Claude Code, claustro re-runs `claude agents --json` and refuses unless the pid still belongs to the same `sessionId`.
 `X` and `K` also refuse unless the freshly resolved pane is the one shown and is still sole, and skip closing a pane that already closed with Claude.
 The kill is `SIGTERM`, then `SIGKILL` after 3 s if the process is still alive (not counting zombies).
 Windows has no `SIGTERM`, so there the first signal already terminates the process.
 
 ## Codex on Linux
 
-With codex-cli 0.178.0, an exclusive FLOCK in /proc/locks identifies a
-candidate writer of $CODEX_HOME/thread-writer-locks/<uuid>.lock (default
+With codex-cli 0.178.0, an exclusive FLOCK in `/proc/locks` identifies a
+candidate writer of `$CODEX_HOME/thread-writer-locks/<uuid>.lock` (default
 ~/.codex). Inodes alone can collide. Match device and inode through
-/proc/<pid>/fd, verify the writer in fdinfo, the codex executable, interactive
-arguments and stable process start ticks. On Btrfs the device in /proc/locks
+`/proc/<pid>/fd`, verify the writer in fdinfo, the codex executable, interactive
+arguments and stable process start ticks. On Btrfs the device in `/proc/locks`
 can differ from stat. Missing discovery inputs mean unavailable.
 
-Match sessions/YYYY/MM/DD/rollout-*<uuid>.jsonl by session_meta.id, CLI
+Match `sessions/YYYY/MM/DD/rollout-*<uuid>.jsonl` by `session_meta.id`, CLI
 source, codex-tui originator and user thread source when present. Resume
 retains the original header, so check the current invocation too. A process
 can retain several writers after switching threads. Each confirmed thread
 is live, but a process target needs a fresh unique writer and the same PID
 and start ticks. Neither cwd nor timestamps establish ownership.
 
-Codex 0.178.0 writes response_item messages with input_text blocks marked
-user.text in internal_chat_message_metadata_passthrough.content_item_kinds.
+Codex 0.178.0 writes `response_item` messages with `input_text` blocks marked
+user.text in `internal_chat_message_metadata_passthrough.content_item_kinds`.
 Other kinds include injected instructions and environment context. Only
-assistant final_answer output_text contributes to the 6,000-character
-preview. Read backwards across task_started (busy), task_complete (idle)
-and turn_aborted (unknown) events so an unfinished turn keeps the previous
+assistant `final_answer` `output_text` contributes to the 6,000-character
+preview. Read backwards across `task_started` (busy), `task_complete` (idle)
+and `turn_aborted` (unknown) events so an unfinished turn keeps the previous
 answer. Thread ID supplies a stable title and session_meta supplies cwd.
 The reader indexes rollout paths on demand and caches summaries by file size
 and modification time.
