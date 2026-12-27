@@ -1,6 +1,9 @@
 //! Acting on sessions: jump to a pane, resume a parked session, kill a Claude process
 //! or its pane. Every side effect goes through a `Runner`, so tests use a fake.
 
+#[cfg(target_os = "linux")]
+mod terminal;
+
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -17,6 +20,10 @@ pub enum Signal {
 }
 
 pub trait Runner {
+    /// Capture before TERM. The callback succeeds once the shell owns the tty again.
+    fn codex_cleanup(&self, _pid: u32, _ticks: u64) -> Option<Box<dyn Fn() -> bool>> {
+        None
+    }
     fn signal_verified(
         &self,
         pid: u32,
@@ -38,6 +45,11 @@ pub trait Runner {
 pub struct System;
 
 impl Runner for System {
+    #[cfg(target_os = "linux")]
+    fn codex_cleanup(&self, pid: u32, ticks: u64) -> Option<Box<dyn Fn() -> bool>> {
+        terminal::capture(pid, ticks)
+    }
+
     fn signal_verified(
         &self,
         pid: u32,
@@ -585,6 +597,7 @@ pub fn stop_codex(
         }
         source.verify_writer(&key.session_id, pid, start_ticks)
     };
+    let cleanup = runner.codex_cleanup(pid, start_ticks);
     runner.signal_verified(pid, Signal::Term, verify)?;
     let wait = || {
         let mut waited = Duration::ZERO;
@@ -603,8 +616,11 @@ pub fn stop_codex(
             bail!("Sent SIGKILL, exit unconfirmed. Pane left open")
         }
     }
+    if let Some(restore) = cleanup {
+        retry(runner, || Some(restore()));
+    }
     if let Some(pane) = shown {
-        if pane.shell_pid == pid || !live::empty_pane(source, key, pane) {
+        if pane.shell_pid == pid || !retry(runner, || live::empty_pane(source, key, pane)) {
             return Ok(Outcome::Done(
                 "Codex exited. Skipped pane close because an empty pane could not be verified"
                     .into(),
@@ -617,4 +633,18 @@ pub fn stop_codex(
         )));
     }
     Ok(Outcome::Done("Codex exited".into()))
+}
+
+// Shell prompt helpers can briefly outlive the foreground job.
+fn retry(runner: &impl Runner, ready: impl Fn() -> Option<bool>) -> bool {
+    for attempt in 0..=5 {
+        if attempt > 0 {
+            runner.sleep(POLL);
+        }
+        match ready() {
+            Some(false) => continue,
+            result => return result.unwrap_or(false),
+        }
+    }
+    false
 }

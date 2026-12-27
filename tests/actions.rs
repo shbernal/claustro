@@ -18,6 +18,7 @@ struct Fake {
     here: Here,
     dies_after: Option<usize>,
     checks: Cell<usize>,
+    cleanups: std::rc::Rc<Cell<usize>>,
     /// What `tmux list-panes` reports.
     panes: &'static str,
     log: RefCell<Vec<String>>,
@@ -37,6 +38,7 @@ impl Fake {
             },
             dies_after: Some(2),
             checks: Cell::new(0),
+            cleanups: Default::default(),
             panes: "%1\n%2\n",
             log: RefCell::new(Vec::new()),
         }
@@ -48,6 +50,14 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn codex_cleanup(&self, _: u32, _: u64) -> Option<Box<dyn Fn() -> bool>> {
+        let calls = self.cleanups.clone();
+        Some(Box::new(move || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        }))
+    }
+
     fn signal_verified(
         &self,
         pid: u32,
@@ -505,6 +515,7 @@ fn codex_rechecks_before_escalating() {
         let result = actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None);
         assert_eq!(source.scans.get(), 2);
         assert_eq!(result.is_ok(), dies.is_some());
+        assert_eq!(fake.cleanups.get(), if dies.is_some() { 2 } else { 0 });
         assert_eq!(
             fake.log()
                 .iter()
@@ -530,6 +541,32 @@ fn codex_only_closes_the_same_empty_shell() {
             ..Default::default()
         };
         actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&pane())).unwrap();
+        assert_eq!(fake.cleanups.get(), 2);
         assert_eq!(fake.log().contains(&"tmux kill-pane -t %1".into()), emptied);
+    }
+}
+
+#[test]
+fn herdr_retries_only_the_original_busy_shell() {
+    for (busy_scans, moved, close) in [(2, false, true), (99, false, false), (1, true, false)] {
+        let fake = Fake::new(false);
+        let source = common::Mixed {
+            herdr: true,
+            emptied: true,
+            busy_scans,
+            moved,
+            ..Default::default()
+        };
+        let shown = Pane {
+            backend: Backend::Herdr,
+            id: "w1:p1".into(),
+            session: String::new(),
+            ..pane()
+        };
+        actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&shown)).unwrap();
+        assert_eq!(fake.log().contains(&"herdr pane close w1:p1".into()), close);
+        if moved {
+            assert_eq!(source.tables.get(), 2);
+        }
     }
 }

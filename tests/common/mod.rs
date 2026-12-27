@@ -61,6 +61,9 @@ pub struct Mixed {
     pub switch_on_retry: bool,
     pub scans: std::cell::Cell<usize>,
     pub emptied: bool,
+    pub herdr: bool,
+    pub busy_scans: usize,
+    pub moved: bool,
     pub tables: std::cell::Cell<usize>,
 }
 
@@ -104,15 +107,29 @@ impl Source for Mixed {
     fn processes(&self) -> HashMap<u32, Process> {
         self.tables.set(self.tables.get() + 1);
         let mut table = Fixture { tmux: true }.processes();
+        if self.herdr {
+            table.get_mut(&9).unwrap().name = "herdr".into();
+        }
         if self.emptied && self.tables.get() > 1 {
             table.remove(&100);
+            if self.tables.get() - 1 <= self.busy_scans {
+                table.extend(processes("101 10 prompt"));
+            }
         }
         table
     }
-    fn environ(&self, _: u32) -> HashMap<String, String> {
-        HashMap::new()
+    fn environ(&self, pid: u32) -> HashMap<String, String> {
+        let id = if self.moved && pid == 10 {
+            "w2:p3"
+        } else {
+            "w1:p1"
+        };
+        HashMap::from([("HERDR_PANE_ID".into(), id.into())])
     }
     fn query(&self, p: &str, a: &[&str]) -> Option<String> {
+        if self.herdr && a.ends_with(&["pane", "list"]) {
+            return Some(include_str!("../fixtures/hosts/herdr-panes.json").into());
+        }
         Fixture { tmux: true }.query(p, a)
     }
     fn transcript(&self, id: &str) -> Option<Transcript> {

@@ -30,9 +30,9 @@ It lists them with the last answer each one gave, keeps a saved list with your n
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/why-dark.svg"><img align="right" width="160" alt="A monk facing a wall of idle panes" src="assets/spots/why-light.svg"></picture>
 
-You ask Claude something, the answer is long, and you want to read it tomorrow.
+You ask Claude Code or Codex something, the answer is long, and you want to read it tomorrow.
 Leaving the pane open piles up dozens of idle sessions.
-Closing it means you later need the session id and the directory to `claude --resume`.
+To resume after closing a pane, you need the session ID and working directory.
 claustro remembers both, shows the parked answer without opening the session, and resumes it in one keypress.
 
 ## Install
@@ -41,14 +41,21 @@ claustro remembers both, shows the parked answer without opening the session, an
 
 Download the archive for your platform from the [latest release](https://github.com/shbernal/claustro/releases/latest) and put `claustro` on your `PATH`. Linux binaries are static (musl), for x86_64 and aarch64; macOS and Windows have x86_64 and arm64 builds.
 
-Or build it from source:
+With [mise](https://mise.jdx.dev/), install the latest release globally.
 
 ```bash
-cargo install --git https://github.com/shbernal/claustro
+mise use -g github:shbernal/claustro@latest
 ```
 
-Use `claude` for Claude Code or `codex` for Codex on Linux, and the CLI of whatever hosts your sessions: `tmux`, `zellij`, `herdr`, `kitty` (with remote control on), or `hyprctl` for other terminal windows on Hyprland.
-It runs on Linux, macOS and Windows. Windows has no native tmux, so there claustro lists, saves and kills sessions, and prints the command to resume one.
+To build from source, run
+
+```bash
+cargo install --locked --git https://github.com/shbernal/claustro
+```
+
+Claude Code sessions are supported on Linux, macOS and Windows. Codex session discovery requires Linux.
+Put `claude` or `codex` on your `PATH` along with the CLI for your host.
+For kitty, enable remote control. On Hyprland, claustro uses `hyprctl` to focus other terminal windows.
 
 ## Quickstart
 
@@ -82,18 +89,25 @@ It runs on Linux, macOS and Windows. Windows has no native tmux, so there claust
 | `q`, `Ctrl-c` | both | Quit |
 
 Kills ask for confirmation first.
-`X` and `K` close the pane only when it runs nothing but the selected process. Otherwise they offer to kill just the process.
+`X` and `K` close the pane only when it runs nothing but the selected process. Check the confirmation prompt to see whether the pane will stay open.
 A terminal window is never closed.
 
 Codex kill and park require an exclusive interactive writer on Linux with
 pidfd support. When one process holds multiple threads, use save or jump.
 Park writes the bookmark before signaling and keeps it if termination fails.
-After Codex exits, claustro closes a remaining pane only if it can verify
-the original shell is still there with no other jobs.
+After Codex exits, claustro restores keyboard input when the original shell regains control of the terminal.
+For `X` and `K`, it briefly retries while shell prompt helpers finish. It leaves the pane open if it cannot verify that the original shell has no other jobs.
 
-`Enter` jumps in place to a pane of the multiplexer claustro runs in, and to a kitty or terminal window from anywhere.
-Outside any multiplexer, it quits and prints the command to run instead: `tmux attach …` or `zellij attach …` for a jump, `cd <dir> && claude --resume <id>` for a resume.
-Inside a different multiplexer, it shows the attach command and stays, so one multiplexer does not end up nested in the other.
+### Jumping and resuming
+
+For a running session, `Enter` focuses its pane in the same multiplexer or its terminal window.
+If you need to attach to another multiplexer, claustro shows the attach command.
+It exits to the shell when run outside a supported host.
+
+For a parked session, claustro runs `codex resume <uuid>` or `claude --resume <id>` in the
+saved directory, or prints a shell command outside a supported host. Codex
+requires the original directory, a readable rollout and no active writer.
+For Claude you can confirm using your home directory if the original is gone.
 
 ## CLI
 
@@ -122,10 +136,12 @@ flowchart LR
     agents["claude agents --json"]
     sessions["~/.claude/sessions/&lt;pid&gt;.json"]
     transcript["transcript tail"]
+    codex["Codex writer locks and rollouts (Linux)"]
     hosts["tmux, zellij, herdr, kitty, Hyprland"]
     claustro(["claustro"])
     saved[("saved.json")]
 
+    codex -. read-only .-> claustro
     agents --> claustro
     sessions -. read-only .-> claustro
     transcript -. read-only .-> claustro
@@ -134,8 +150,7 @@ flowchart LR
     claustro -- "jump, kill, resume" --> hosts
 ```
 
-Those Claude Code files are undocumented internals.
-[docs/data-sources.md](docs/data-sources.md) describes them and the version they were checked against.
+See [Data sources](docs/data-sources.md) for provider file formats, host commands and the checks before closing a pane.
 
 [ci]: https://github.com/shbernal/claustro/actions/workflows/ci.yml
 [ci-badge]: https://img.shields.io/github/actions/workflow/status/shbernal/claustro/ci.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=F0CF6A&labelColor=211A14&color=4F7A3A
@@ -143,11 +158,3 @@ Those Claude Code files are undocumented internals.
 [rust-badge]: https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fshbernal%2Fclaustro%2Fmain%2FCargo.toml&query=%24.package.rust-version&prefix=%E2%89%A5&style=for-the-badge&label=rust&logo=rust&logoColor=F0CF6A&labelColor=211A14&color=B83A26
 [license]: LICENSE
 [license-badge]: https://img.shields.io/github/license/shbernal/claustro?style=for-the-badge&logo=opensourceinitiative&logoColor=F0CF6A&labelColor=211A14&color=2D5687
-
-### Resuming a saved thread
-
-Enter checks the provider again and jumps if the thread is already running.
-Otherwise it runs `codex resume <uuid>` or `claude --resume <id>` in the
-saved directory, or prints a shell command outside a supported host. Codex
-requires the original directory, a readable rollout and no active writer.
-For Claude you can confirm using your home directory if the original is gone.

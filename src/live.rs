@@ -721,21 +721,18 @@ pub fn tilde(path: &Path) -> String {
 
 /// Resolve the shell again after the writer exits. A new job in that shell
 /// or a pane reassigned to a different shell must survive.
-pub(crate) fn empty_pane(source: &impl Source, key: &Key, shown: &Pane) -> bool {
+/// Only a busy but otherwise verified shell is worth retrying.
+pub(crate) fn empty_pane(source: &impl Source, key: &Key, shown: &Pane) -> Option<bool> {
     let processes = source.processes();
     let shell = shown.shell_pid;
-    let Some(host) = host::find(shell, &processes) else {
-        return false;
-    };
+    let host = host::find(shell, &processes)?;
     let mut queries = Queries {
         source,
         cache: HashMap::new(),
     };
-    let Some(current) = locate(&host, shell, key, None, &processes, &mut queries) else {
-        return false;
-    };
-    current.same(shown)
-        && current.shell_pid == shell
-        && current.closable()
-        && !processes.values().any(|p| p.parent == Some(shell))
+    let current = locate(&host, shell, key, None, &processes, &mut queries)?;
+    if !current.same(shown) || current.shell_pid != shell || !current.closable() {
+        return None;
+    }
+    Some(!processes.values().any(|p| p.parent == Some(shell)))
 }
