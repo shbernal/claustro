@@ -3,10 +3,9 @@ use crate::transcript::{ANSWER_CHARS, ReverseLines, Transcript, truncate};
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn read(path: &Path, id: &str) -> Transcript {
+pub(super) fn read(path: &Path) -> Transcript {
     let mut t = Transcript {
         path: path.to_owned(),
-        title: Some(format!("Thread {}", &id[..8])),
         ..Default::default()
     };
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -127,12 +126,12 @@ fn preview_during_another_turn() {
                 + "\n{\"type\":",
         )
         .unwrap();
-        let t = read(&path, "12345678");
+        let t = read(&path);
         assert_eq!(t.last_prompt.as_deref(), Some("request"));
         assert_eq!(t.last_answer, Some("é".repeat(6000) + "…"));
         assert_eq!(t.turn, Some(status));
         rows.push(json!({"type":"event_msg","payload":{"type":"turn_aborted"}}));
     }
     fs::remove_file(&path).unwrap();
-    assert!(read(&path, "12345678").last_answer.is_none());
+    assert!(read(&path).last_answer.is_none());
 }

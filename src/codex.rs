@@ -91,6 +91,8 @@ pub fn rollouts(home: &Path) -> Result<std::collections::HashMap<String, PathBuf
 struct Index {
     paths: std::collections::HashMap<String, PathBuf>,
     scanned: Option<std::time::Instant>,
+    names: std::collections::HashMap<String, String>,
+    names_stamp: Option<(u64, std::time::SystemTime)>,
 }
 
 #[derive(Debug)]
@@ -159,7 +161,36 @@ impl Reader {
         Some(self.read(&path, id))
     }
     pub(crate) fn read(&self, path: &Path, id: &str) -> crate::transcript::Transcript {
-        self.cache.cached(path, |path| answer::read(path, id))
+        let mut summary = self.cache.cached(path, answer::read);
+        summary.title = self.thread_name(id);
+        summary
+    }
+
+    pub fn thread_name(&self, id: &str) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Entry {
+            id: String,
+            thread_name: String,
+        }
+
+        let path = self.home.join("session_index.jsonl");
+        let meta = path.metadata().ok()?;
+        let stamp = (meta.len(), meta.modified().ok()?);
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        if index.names_stamp != Some(stamp) {
+            let bytes = fs::read(path).ok()?;
+            index.names.clear();
+            for line in bytes.split(|&b| b == b'\n') {
+                if let Ok(entry) = serde_json::from_slice::<Entry>(line) {
+                    let name = entry.thread_name.trim();
+                    if !name.is_empty() && !name.contains(char::is_control) {
+                        index.names.insert(entry.id, name.to_owned());
+                    }
+                }
+            }
+            index.names_stamp = Some(stamp);
+        }
+        index.names.get(id).cloned()
     }
     #[cfg(not(target_os = "linux"))]
     pub fn discover(&self) -> Result<Vec<Thread>> {
@@ -372,4 +403,35 @@ mod linux {
             Ok(())
         }
     }
+}
+
+#[test]
+fn thread_names_refresh_independently_of_rollouts() -> Result<()> {
+    let home = std::env::temp_dir().join(format!(
+        "claustro-names-{}",
+        Timestamp::now().as_nanosecond()
+    ));
+    fs::create_dir(&home)?;
+    let reader = Reader::new(home.clone());
+    let rollout = home.join("rollout.jsonl");
+    let index = home.join("session_index.jsonl");
+    fs::write(&rollout, "")?;
+    assert_eq!(reader.read(&rollout, "a").title, None);
+    let first = r#"{"id":"a","thread_name":"First"}"#;
+    fs::write(&index, first)?;
+    assert_eq!(reader.read(&rollout, "a").title.as_deref(), Some("First"));
+    fs::write(
+        &index,
+        format!(
+            r#"{first}
+{{"id":"a","thread_name":"Renamed"}}
+{{"id":"b","thread_name":"Other"}}
+{{"id":"a","thread_name":" "}}
+{{"id":"a","#
+        ),
+    )?;
+    assert_eq!(reader.read(&rollout, "a").title.as_deref(), Some("Renamed"));
+    assert_eq!(reader.read(&rollout, "c").title, None);
+    fs::remove_dir_all(home)?;
+    Ok(())
 }
