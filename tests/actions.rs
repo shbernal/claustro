@@ -466,7 +466,7 @@ fn refuses_stale_or_ambiguous_codex_targets() {
             ..Default::default()
         },
     ] {
-        assert!(actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None).is_err());
+        assert!(actions::stop_writer(&fake, &source, &codex_key(), 100, 123, None).is_err());
     }
     let source = common::Mixed::default();
     for (key, pid, ticks) in [
@@ -482,7 +482,7 @@ fn refuses_stale_or_ambiguous_codex_targets() {
             123,
         ),
     ] {
-        assert!(actions::stop_codex(&fake, &source, &key, pid, ticks, None).is_err());
+        assert!(actions::stop_writer(&fake, &source, &key, pid, ticks, None).is_err());
     }
     for shown in [
         Pane {
@@ -498,7 +498,9 @@ fn refuses_stale_or_ambiguous_codex_targets() {
             ..pane()
         },
     ] {
-        assert!(actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&shown)).is_err());
+        assert!(
+            actions::stop_writer(&fake, &source, &codex_key(), 100, 123, Some(&shown)).is_err()
+        );
     }
     assert!(fake.log().is_empty());
 }
@@ -512,7 +514,7 @@ fn codex_rechecks_before_escalating() {
             switch_on_retry: true,
             ..Default::default()
         };
-        let result = actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None);
+        let result = actions::stop_writer(&fake, &source, &codex_key(), 100, 123, None);
         assert_eq!(source.scans.get(), 2);
         assert_eq!(result.is_ok(), dies.is_some());
         assert_eq!(fake.cleanups.get(), if dies.is_some() { 2 } else { 0 });
@@ -527,7 +529,7 @@ fn codex_rechecks_before_escalating() {
     let mut fake = Fake::new(true);
     fake.dies_after = Some(32);
     let source = common::Mixed::default();
-    actions::stop_codex(&fake, &source, &codex_key(), 100, 123, None).unwrap();
+    actions::stop_writer(&fake, &source, &codex_key(), 100, 123, None).unwrap();
     assert_eq!(source.scans.get(), 2);
     assert!(fake.log().contains(&"Kill 100".into()));
 }
@@ -540,7 +542,7 @@ fn codex_only_closes_the_same_empty_shell() {
             emptied,
             ..Default::default()
         };
-        actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&pane())).unwrap();
+        actions::stop_writer(&fake, &source, &codex_key(), 100, 123, Some(&pane())).unwrap();
         assert_eq!(fake.cleanups.get(), 2);
         assert_eq!(fake.log().contains(&"tmux kill-pane -t %1".into()), emptied);
     }
@@ -563,10 +565,54 @@ fn herdr_retries_only_the_original_busy_shell() {
             session: String::new(),
             ..pane()
         };
-        actions::stop_codex(&fake, &source, &codex_key(), 100, 123, Some(&shown)).unwrap();
+        actions::stop_writer(&fake, &source, &codex_key(), 100, 123, Some(&shown)).unwrap();
         assert_eq!(fake.log().contains(&"herdr pane close w1:p1".into()), close);
         if moved {
             assert_eq!(source.tables.get(), 2);
         }
     }
+}
+
+#[test]
+fn resume_grok_by_uuid_only() {
+    let mut key = Key {
+        provider: Provider::Grok,
+        session_id: ALPHA.into(),
+    };
+    let fake = Fake::new(true);
+    let cwd = Path::new("/tmp/project");
+    actions::resume(&fake, &key, "example", cwd).unwrap();
+    assert!(fake.log()[0].ends_with(&format!("grok --resume {ALPHA}")));
+    key.session_id = "--continue".into();
+    assert!(actions::resume(&fake, &key, "example", cwd).is_err());
+}
+
+#[test]
+fn grok_rechecks_ownership_before_escalation() {
+    let key = Key {
+        provider: Provider::Grok,
+        session_id: ALPHA.into(),
+    };
+    let mut fake = Fake::new(true);
+    fake.dies_after = None;
+    let mut source = common::Mixed {
+        include_grok: true,
+        shared: true,
+        ..Default::default()
+    };
+    assert!(actions::stop_writer(&fake, &source, &key, 100, 123, None).is_err());
+    assert!(fake.log().is_empty());
+    source.shared = false;
+    source.scans.set(0);
+    source.switch_on_retry = true;
+    assert!(actions::stop_writer(&fake, &source, &key, 100, 123, None).is_err());
+    assert_eq!(source.scans.get(), 2);
+    assert_eq!(
+        fake.log()
+            .iter()
+            .filter(|l| *l != "sleep")
+            .collect::<Vec<_>>(),
+        ["Term 100"]
+    );
+    assert_eq!(fake.cleanups.get(), 0);
 }

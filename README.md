@@ -2,7 +2,7 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/banner/banner-dark.svg"><img alt="claustro: Dead simple TUI to save Claude sessions" src="assets/banner/banner-light.svg"></picture>
 
-Park a Claude Code or Codex session, close its pane, come back to the answer later.
+Park a Claude Code, Codex or Grok session, close its pane, come back to the answer later.
 
 [![CI][ci-badge]][ci]
 [![Rust][rust-badge]][cargo]
@@ -18,7 +18,7 @@ Park a Claude Code or Codex session, close its pane, come back to the answer lat
 
 </div>
 
-claustro is a terminal UI for the Claude Code and Codex sessions running on this machine, in tmux, zellij or herdr panes, kitty or other terminal windows.
+claustro is a terminal UI for the Claude Code, Codex and Grok sessions running on this machine, in tmux, zellij or herdr panes, kitty or other terminal windows.
 It lists them with the last answer each one gave, keeps a saved list with your notes, and kills, jumps to or resumes sessions.
 
 - See every running session: busy or idle, directory, pane or window, title, last prompt and last answer.
@@ -30,7 +30,7 @@ It lists them with the last answer each one gave, keeps a saved list with your n
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/why-dark.svg"><img align="right" width="160" alt="A monk facing a wall of idle panes" src="assets/spots/why-light.svg"></picture>
 
-You ask Claude Code or Codex something, the answer is long, and you want to read it tomorrow.
+You ask Claude Code, Codex or Grok something, the answer is long, and you want to read it tomorrow.
 Leaving the pane open piles up dozens of idle sessions.
 To resume after closing a pane, you need the session ID and working directory.
 claustro remembers both, shows the parked answer without opening the session, and resumes it in one keypress.
@@ -53,8 +53,8 @@ To build from source, run
 cargo install --locked --git https://github.com/shbernal/claustro
 ```
 
-Claude Code sessions are supported on Linux, macOS and Windows. Codex session discovery requires Linux.
-Put `claude` or `codex` on your `PATH` along with the CLI for your host.
+Claude Code sessions are supported on Linux, macOS and Windows. Codex and Grok Build session discovery requires Linux.
+Put `claude`, `codex` or `grok` on your `PATH` along with the CLI for your host.
 For kitty, enable remote control. On Hyprland, claustro uses `hyprctl` to focus other terminal windows.
 
 ## Quickstart
@@ -94,6 +94,7 @@ A terminal window is never closed.
 
 Codex kill and park require an exclusive interactive writer on Linux with
 pidfd support. When one process holds multiple threads, use save or jump.
+Grok kill and park require pidfd support, a unique registry entry and a matching process with the session event log open for writing.
 Park writes the bookmark before signaling and keeps it if termination fails.
 After Codex exits, claustro restores keyboard input when the original shell regains control of the terminal.
 For `X` and `K`, it briefly retries while shell prompt helpers finish. It leaves the pane open if it cannot verify that the original shell has no other jobs.
@@ -104,9 +105,10 @@ For a running session, `Enter` focuses its pane in the same multiplexer or its t
 If you need to attach to another multiplexer, claustro shows the attach command.
 It exits to the shell when run outside a supported host.
 
-For a parked session, claustro runs `codex resume <uuid>` or `claude --resume <id>` in the
+For a parked session, claustro runs `grok --resume <uuid>`, `codex resume <uuid>` or `claude --resume <id>` in the
 saved directory, or prints a shell command outside a supported host. Codex
 requires the original directory, a readable rollout and no active writer.
+Grok requires the original directory, a readable chat history and no active session.
 For Claude you can confirm using your home directory if the original is gone.
 
 ## CLI
@@ -116,7 +118,7 @@ claustro list
 ```
 
 The other subcommands are `save <session> [--note TEXT]`, `unsave <session>`, `note <session> [TEXT]` and `saved`.
-Qualify a selector with `claude:` or `codex:` to resolve collisions, e.g. `claustro save codex:01a2a3`. Legacy saved entries default to Claude.
+Qualify a selector with `claude:`, `codex:` or `grok:` to resolve collisions, e.g. `claustro save codex:01a2a3`. Legacy saved entries default to Claude.
 A session is a session id or unique prefix, a name or, for `save`, a pid.
 `list` and `saved` take `--json`.
 
@@ -124,7 +126,7 @@ A session is a session id or unique prefix, a name or, for `save`, a pid.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/spots/how-it-works-dark.svg"><img align="right" width="160" alt="A monk reading a ledger, quill set aside" src="assets/spots/how-it-works-light.svg"></picture>
 
-On Linux, claustro reads Codex writer locks and rollouts under `$CODEX_HOME` (default `~/.codex`). Live and Saved show interactive threads with their provider, last prompt and last completed answer. Jump, save, note and unsave work across providers. Discovery failures appear independently. Affected saved entries show `unknown` until discovery succeeds.
+On Linux, claustro reads Codex writer locks and rollouts under `$CODEX_HOME` (default `~/.codex`). It reads the Grok Build registry and session logs under `$GROK_HOME` (default `~/.grok`). Live and Saved show interactive threads with their provider, last prompt and last completed answer. Jump, save, note and unsave work across providers. Discovery failures appear independently. Affected saved entries show `unknown` until discovery succeeds.
 
 `claude agents --json` decides which Claude sessions are alive.
 claustro joins each one with its per-process file in `~/.claude/sessions/`, the pane or window it runs in and the tail of its transcript.
@@ -137,10 +139,12 @@ flowchart LR
     sessions["~/.claude/sessions/&lt;pid&gt;.json"]
     transcript["transcript tail"]
     codex["Codex writer locks and rollouts (Linux)"]
+    grok["Grok registry and session logs (Linux)"]
     hosts["tmux, zellij, herdr, kitty, Hyprland"]
     claustro(["claustro"])
     saved[("saved.json")]
 
+    grok -. read-only .-> claustro
     codex -. read-only .-> claustro
     agents --> claustro
     sessions -. read-only .-> claustro

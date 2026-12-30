@@ -41,16 +41,7 @@ impl Metadata {
     }
 }
 
-pub fn valid_id(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-}
+pub use crate::valid_id;
 
 pub fn metadata(path: &Path, id: &str) -> Result<Metadata> {
     use std::io::{BufRead, BufReader};
@@ -237,20 +228,7 @@ mod linux {
     }
 
     fn owner(dir: &Path, pid: u32, file: &fs::Metadata) -> Result<Option<u64>> {
-        let start = || -> Result<Option<u64>> {
-            let stat = fs::read_to_string(dir.join("stat"))?;
-            let mut fields = stat
-                .rsplit_once(')')
-                .context("malformed process stat")?
-                .1
-                .split_whitespace();
-            if fields.nth(4).context("missing controlling terminal")? == "0" {
-                return Ok(None);
-            }
-            Ok(Some(
-                fields.nth(14).context("missing process start")?.parse()?,
-            ))
-        };
+        let start = || crate::live::terminal_start(dir);
         let Some(ticks) = start()? else {
             return Ok(None);
         };

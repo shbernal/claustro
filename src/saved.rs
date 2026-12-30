@@ -276,7 +276,7 @@ pub struct Candidate<'a> {
 /// order. Returns its index.
 pub fn resolve(query: &str, candidates: &[Candidate]) -> anyhow::Result<usize> {
     let (provider, query) = match query.split_once(':') {
-        Some((p @ ("claude" | "codex"), q)) => (Some(p), q),
+        Some((p @ ("claude" | "codex" | "grok"), q)) => (Some(p), q),
         _ => (None, query),
     };
     let pick = |matches: Vec<usize>, what: &str| -> anyhow::Result<Option<usize>> {

@@ -1,7 +1,7 @@
-//! Claude Code and Codex sessions running now, joined with the pane or window they run in and
+//! Claude Code, Codex and Grok sessions running now, joined with the pane or window they run in and
 //! their transcript.
 //!
-//! `claude agents --json` is the authority on which sessions are alive; the per-process
+//! `claude agents --json` is the authority on which Claude sessions are alive; the per-process
 //! session files, tmux and the transcripts only enrich its entries.
 
 use std::collections::HashMap;
@@ -23,12 +23,14 @@ pub enum Provider {
     #[default]
     Claude,
     Codex,
+    Grok,
 }
 impl Provider {
     pub fn label(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Grok => "grok",
         }
     }
 }
@@ -167,13 +169,16 @@ impl LiveSession {
 /// Where the live data comes from; tests pass fixtures.
 pub trait Source {
     /// Final lock check after any slow host queries.
-    fn verify_writer(&self, _id: &str, _pid: u32, _ticks: u64) -> anyhow::Result<()> {
+    fn verify_writer(&self, _key: &Key, _pid: u32, _ticks: u64) -> anyhow::Result<()> {
         Ok(())
     }
     fn check_resume(&self, key: &Key) -> anyhow::Result<()> {
         self.summary(key)
             .context("Transcript missing or inaccessible")?;
         Ok(())
+    }
+    fn grok(&self) -> anyhow::Result<Vec<LiveSession>> {
+        Ok(vec![])
     }
     fn codex(&self) -> anyhow::Result<Vec<LiveSession>> {
         Ok(vec![])
@@ -182,7 +187,7 @@ pub trait Source {
     fn summary(&self, key: &Key) -> Option<Transcript> {
         match key.provider {
             Provider::Claude => self.transcript(&key.session_id),
-            Provider::Codex => None,
+            Provider::Codex | Provider::Grok => None,
         }
     }
     fn agents(&self) -> anyhow::Result<Vec<Agent>>;
@@ -200,6 +205,7 @@ pub trait Source {
 /// table.
 #[derive(Debug, Clone)]
 pub struct Machine {
+    grok: crate::grok::Reader,
     pub codex: std::sync::Arc<crate::codex::Reader>,
     pub claude_home: PathBuf,
     pub transcripts: std::sync::Arc<transcript::Cache>,
@@ -208,6 +214,7 @@ pub struct Machine {
 impl Default for Machine {
     fn default() -> Self {
         Self {
+            grok: Default::default(),
             claude_home: claude_home(),
             codex: std::sync::Arc::new(crate::codex::Reader::new(crate::codex::home())),
             transcripts: Default::default(),
@@ -222,12 +229,16 @@ pub fn claude_home() -> PathBuf {
 }
 
 impl Source for Machine {
-    fn verify_writer(&self, id: &str, pid: u32, ticks: u64) -> anyhow::Result<()> {
+    fn verify_writer(&self, key: &Key, pid: u32, ticks: u64) -> anyhow::Result<()> {
+        if key.provider == Provider::Grok {
+            return self.grok.verify(&key.session_id, pid, ticks);
+        }
+        let id = &key.session_id;
         if !self
             .codex
             .discover()?
             .iter()
-            .any(|t| t.pid == pid && t.start_ticks == ticks && t.meta.id == id && t.exclusive)
+            .any(|t| t.pid == pid && t.start_ticks == ticks && t.meta.id == *id && t.exclusive)
         {
             bail!("Codex writer changed during verification")
         }
@@ -235,6 +246,7 @@ impl Source for Machine {
     }
     fn check_resume(&self, key: &Key) -> anyhow::Result<()> {
         match key.provider {
+            Provider::Grok => self.grok.check_parked(&key.session_id),
             Provider::Claude => {
                 self.summary(key)
                     .context("Claude transcript missing or inaccessible")?;
@@ -245,6 +257,9 @@ impl Source for Machine {
             #[cfg(not(target_os = "linux"))]
             Provider::Codex => bail!("Codex discovery requires Linux"),
         }
+    }
+    fn grok(&self) -> anyhow::Result<Vec<LiveSession>> {
+        self.grok.discover()
     }
     fn codex(&self) -> anyhow::Result<Vec<LiveSession>> {
         Ok(self
@@ -280,6 +295,7 @@ impl Source for Machine {
     fn summary(&self, key: &Key) -> Option<Transcript> {
         match key.provider {
             Provider::Claude => self.transcript(&key.session_id),
+            Provider::Grok => self.grok.summary(&key.session_id),
             Provider::Codex => self.codex.summary(&key.session_id),
         }
     }
@@ -426,11 +442,8 @@ impl Scan {
 
 pub fn scan(source: &impl Source) -> Scan {
     let mut scan = Scan::default();
-    for (provider, result) in [
-        (Provider::Claude, load(source)),
-        (Provider::Codex, load_codex(source)),
-    ] {
-        match result {
+    for provider in [Provider::Claude, Provider::Codex, Provider::Grok] {
+        match load_provider(source, provider) {
             Ok(rows) => scan.sessions.extend(rows),
             Err(e) => scan.failures.push((provider, format!("{e:#}"))),
         }
@@ -440,8 +453,12 @@ pub fn scan(source: &impl Source) -> Scan {
     scan
 }
 
-pub fn load_codex(source: &impl Source) -> anyhow::Result<Vec<LiveSession>> {
-    let mut rows = source.codex()?;
+pub fn load_provider(source: &impl Source, provider: Provider) -> anyhow::Result<Vec<LiveSession>> {
+    let mut rows = match provider {
+        Provider::Claude => return load(source),
+        Provider::Codex => source.codex()?,
+        Provider::Grok => source.grok()?,
+    };
     if rows.is_empty() {
         return Ok(rows);
     }
@@ -735,4 +752,20 @@ pub(crate) fn empty_pane(source: &impl Source, key: &Key, shown: &Pane) -> Optio
         return None;
     }
     Some(!processes.values().any(|p| p.parent == Some(shell)))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn terminal_start(dir: &Path) -> anyhow::Result<Option<u64>> {
+    let stat = std::fs::read_to_string(dir.join("stat"))?;
+    let mut fields = stat
+        .rsplit_once(')')
+        .context("malformed process stat")?
+        .1
+        .split_whitespace();
+    if fields.nth(4).context("missing controlling terminal")? == "0" {
+        return Ok(None);
+    }
+    Ok(Some(
+        fields.nth(14).context("missing process start")?.parse()?,
+    ))
 }

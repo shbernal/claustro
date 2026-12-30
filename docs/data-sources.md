@@ -1,6 +1,6 @@
 # Data sources
 
-What claustro reads from Claude Code, Codex and their terminal hosts, and how it joins them.
+What claustro reads from Claude Code, Codex, Grok and their terminal hosts, and how it joins them.
 Checked against Claude Code 2.1.286; each host below names the version it was checked against.
 
 None of the Claude Code files are documented interfaces.
@@ -207,3 +207,12 @@ X and K close only a matching pane whose original shell has no children.
 A busy shell gets five retries at 100 ms intervals for prompt helpers to exit.
 A changed or unverified pane stops the retries. Host queries and pane close are
 separate operations, so changes after the last query can still race a close.
+
+## Grok Build on Linux
+
+Checked against Grok Build 1.0.116. `src/grok.rs` reads `$GROK_HOME` (default `~/.grok`) without launching Grok.
+
+- `active_sessions.json` lists `session_id`, `pid`, `pid_start`, `cwd` and `opened_at`. Match the start ticks against field 22 of `/proc/<pid>/stat`, check the controlling terminal and executable, and exclude headless commands.
+- Under `sessions/<encoded cwd>/<uuid>/`, match `summary.json` by `info.id` and check `info.cwd` for live entries. Read `chat_history.jsonl` backwards for the last user query and assistant text without tool calls. Skip synthetic context.
+- The latest `turn_started` or `turn_ended` in `events.jsonl` gives busy or idle status. Kill and park require a unique PID and UUID in the registry and a writable descriptor for that session's event log. Recheck before each signal through a pidfd.
+- Resume with `grok --resume <uuid>` from the saved directory. Headless owners also block resume.

@@ -75,7 +75,7 @@ impl Runner for System {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (pid, signal, verify);
-            bail!("Codex signals require Linux")
+            bail!("Verified signals require Linux")
         }
     }
 
@@ -269,10 +269,7 @@ pub fn revisit(
     name: &str,
     cwd: &Path,
 ) -> anyhow::Result<Outcome> {
-    let rows = match key.provider {
-        Provider::Claude => live::load(source)?,
-        Provider::Codex => live::load_codex(source)?,
-    };
+    let rows = live::load_provider(source, key.provider)?;
     let mut matching = rows.iter().filter(|s| s.key == *key);
     if let Some(row) = matching.next() {
         if matching.next().is_some() {
@@ -299,7 +296,9 @@ pub fn resume(runner: &impl Runner, key: &Key, name: &str, cwd: &Path) -> anyhow
     let session_id = key.session_id.as_str();
     let (program, verb) = match key.provider {
         Provider::Claude => ("claude", "--resume"),
-        Provider::Codex if crate::codex::valid_id(session_id) => ("codex", "resume"),
+        Provider::Grok if crate::valid_id(session_id) => ("grok", "--resume"),
+        Provider::Grok => bail!("Invalid Grok session ID"),
+        Provider::Codex if crate::valid_id(session_id) => ("codex", "resume"),
         Provider::Codex => bail!("Invalid Codex thread ID"),
     };
     if !runner.available(program) {
@@ -556,7 +555,7 @@ pub fn shell_quote(text: &str) -> String {
 }
 
 /// The process, thread and optional pane must still be the ones confirmed.
-pub fn stop_codex(
+pub fn stop_writer(
     runner: &impl Runner,
     source: &impl Source,
     key: &Key,
@@ -564,17 +563,17 @@ pub fn stop_codex(
     start_ticks: u64,
     shown: Option<&Pane>,
 ) -> anyhow::Result<Outcome> {
-    if key.provider != Provider::Codex
-        || !crate::codex::valid_id(&key.session_id)
+    if key.provider == Provider::Claude
+        || !crate::valid_id(&key.session_id)
         || pid <= 1
         || start_ticks == 0
     {
-        bail!("Invalid Codex target")
+        bail!("Invalid process target")
     }
     let verify = || {
-        let rows = live::load_codex(source)?;
+        let rows = live::load_provider(source, key.provider)?;
         let mut matches = rows.iter().filter(|s| s.pid == pid || s.key == *key);
-        let row = matches.next().context("Codex thread exited or switched")?;
+        let row = matches.next().context("Session exited or switched")?;
         if matches.next().is_some()
             || row.key != *key
             || row.pid != pid
@@ -585,7 +584,7 @@ pub fn stop_codex(
                     exclusive: true,
                 })
         {
-            bail!("Codex writer changed or is shared")
+            bail!("Session writer changed or is shared")
         }
         if let Some(shown) = shown
             && (!shown.closable()
@@ -593,11 +592,15 @@ pub fn stop_codex(
                     p.same(shown) && p.shell_pid == shown.shell_pid && p.closable()
                 }))
         {
-            bail!("Codex pane changed or is shared")
+            bail!("Session pane changed or is shared")
         }
-        source.verify_writer(&key.session_id, pid, start_ticks)
+        source.verify_writer(key, pid, start_ticks)
     };
-    let cleanup = runner.codex_cleanup(pid, start_ticks);
+    let cleanup = if key.provider == Provider::Codex {
+        runner.codex_cleanup(pid, start_ticks)
+    } else {
+        None
+    };
     runner.signal_verified(pid, Signal::Term, verify)?;
     let wait = || {
         let mut waited = Duration::ZERO;
@@ -622,17 +625,17 @@ pub fn stop_codex(
     if let Some(pane) = shown {
         if pane.shell_pid == pid || !retry(runner, || live::empty_pane(source, key, pane)) {
             return Ok(Outcome::Done(
-                "Codex exited. Skipped pane close because an empty pane could not be verified"
+                "Process exited. Skipped pane close because an empty pane could not be verified"
                     .into(),
             ));
         }
-        close_pane(runner, pane).context("Codex exited but pane close failed")?;
+        close_pane(runner, pane).context("Process exited but pane close failed")?;
         return Ok(Outcome::Done(format!(
-            "Closed Codex and pane {}",
+            "Closed process and pane {}",
             pane.target
         )));
     }
-    Ok(Outcome::Done("Codex exited".into()))
+    Ok(Outcome::Done("Process exited".into()))
 }
 
 // Shell prompt helpers can briefly outlive the foreground job.

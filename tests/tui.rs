@@ -553,7 +553,7 @@ fn codex_park_requires_a_successful_save() {
     press(&mut app, KeyCode::Char('K'));
     assert!(matches!(
         press(&mut app, KeyCode::Char('y')),
-        Effect::Act(Action::StopCodex {
+        Effect::Act(Action::StopWriter {
             start_ticks: 123,
             ..
         })

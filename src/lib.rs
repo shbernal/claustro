@@ -1,7 +1,8 @@
-//! List, save, kill, jump to and resume Claude Code and Codex sessions.
+//! List, save, kill, jump to and resume Claude Code, Codex and Grok sessions.
 
 pub mod actions;
 pub mod codex;
+mod grok;
 pub mod host;
 pub mod live;
 pub mod saved;
@@ -70,4 +71,15 @@ fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command
             .arg(path);
         command
     }
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
 }

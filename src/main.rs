@@ -7,7 +7,7 @@ use claustro::live::{self, Machine, Source};
 use claustro::saved::{self, Candidate, Store};
 use jiff::Timestamp;
 
-/// List, save, kill, jump to and resume Claude Code and Codex sessions.
+/// List, save, kill, jump to and resume Claude Code, Codex and Grok sessions.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -20,7 +20,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Claude Code and Codex sessions running now, most recently active first.
+    /// Claude Code, Codex and Grok sessions running now, most recently active first.
     List {
         /// Print JSON instead of text.
         #[arg(long)]

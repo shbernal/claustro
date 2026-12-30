@@ -94,22 +94,19 @@ fn event_loop(
 
 pub fn act(runner: &impl Runner, source: &impl Source, action: &Action) -> anyhow::Result<Outcome> {
     match action {
-        Action::StopCodex {
+        Action::StopWriter {
             key,
             pid,
             start_ticks,
             pane,
-        } => actions::stop_codex(runner, source, key, *pid, *start_ticks, pane.as_ref()),
+        } => actions::stop_writer(runner, source, key, *pid, *start_ticks, pane.as_ref()),
         Action::Kill { key, .. } | Action::KillWithPane { key, .. }
-            if key.provider == Provider::Codex =>
+            if key.provider != Provider::Claude =>
         {
-            anyhow::bail!("action unavailable for Codex")
+            anyhow::bail!("action requires verified process ownership")
         }
         Action::Jump { key, pid, pane } => {
-            let rows = match key.provider {
-                Provider::Claude => live::load(source)?,
-                Provider::Codex => live::load_codex(source)?,
-            };
+            let rows = live::load_provider(source, key.provider)?;
             let current = rows
                 .iter()
                 .find(|s| s.pid == *pid && s.key == *key)
