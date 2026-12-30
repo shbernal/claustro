@@ -253,8 +253,16 @@ pub fn views(
                 (None, Some(_)) => State::Parked,
                 (None, None) => State::Gone,
             };
+            let mut entry = entry.clone();
+            if state == State::Parked
+                && entry.key.provider == crate::live::Provider::Codex
+                && let Some(title) = transcript.as_ref().and_then(|t| t.title.as_ref())
+            {
+                entry.name.clone_from(title);
+                entry.title = Some(title.clone());
+            }
             SavedView {
-                entry: entry.clone(),
+                entry,
                 state,
                 live: session.cloned(),
                 transcript,

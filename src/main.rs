@@ -110,13 +110,16 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     session.name,
                     live::tilde(&session.cwd),
                     session.place(),
-                    session.title().unwrap_or("")
+                    session
+                        .title()
+                        .filter(|title| *title != session.name)
+                        .unwrap_or("")
                 );
             }
             emit(out)
         }
         Some(Command::Save { session, note }) => {
-            let mut store = Store::load(&cli.data_dir)?;
+            let mut store = load_candidates(&cli.data_dir, &machine)?;
             let scan = live::scan(&machine);
             if let Some(warning) = scan.warning() {
                 eprintln!("claustro: {warning}")
@@ -199,9 +202,23 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
 }
 
+/// Parked threads can be renamed while claustro is closed.
+fn load_candidates(dir: &std::path::Path, machine: &Machine) -> anyhow::Result<Store> {
+    let mut store = Store::load(dir)?;
+    for entry in &mut store.entries {
+        if entry.key.provider == live::Provider::Codex
+            && let Some(name) = machine.codex.thread_name(&entry.key.session_id)
+        {
+            entry.name = name;
+            entry.title = Some(entry.name.clone());
+        }
+    }
+    Ok(store)
+}
+
 /// The saved list with names brought up to date when the live list can be read.
 fn load_store(dir: &std::path::Path, machine: &Machine) -> anyhow::Result<Store> {
-    let mut store = Store::load(dir)?;
+    let mut store = load_candidates(dir, machine)?;
     if store.follow_names(&live::scan(machine).sessions) {
         store.write()?;
     }

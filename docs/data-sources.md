@@ -191,7 +191,10 @@ Other kinds include injected instructions and environment context. Only
 assistant `final_answer` `output_text` contributes to the 6,000-character
 preview. Read backwards across `task_started` (busy), `task_complete` (idle)
 and `turn_aborted` (unknown) events so an unfinished turn keeps the previous
-answer. Thread ID supplies a stable title and session_meta supplies cwd.
+answer. session_meta supplies cwd. Codex 0.180.0 appends names to
+`$CODEX_HOME/session_index.jsonl`. The last valid nonempty `thread_name` for
+each `id` supplies the name and title. Names refresh independently of rollout
+changes. Unnamed sessions use `thread-<first eight ID characters>`.
 The reader indexes rollout paths on demand and caches summaries by file size
 and modification time.
 

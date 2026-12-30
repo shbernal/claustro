@@ -274,7 +274,10 @@ impl Source for Machine {
                         start_ticks: t.start_ticks,
                         exclusive: t.exclusive,
                     }),
-                    name: format!("thread-{}", &t.meta.id[..8]),
+                    name: summary
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| format!("thread-{}", &t.meta.id[..8])),
                     key: Key {
                         provider: Provider::Codex,
                         session_id: t.meta.id,
