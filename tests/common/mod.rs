@@ -56,6 +56,7 @@ pub fn dir() -> PathBuf {
 pub struct Mixed {
     pub claude_down: bool,
     pub codex_down: bool,
+    pub include_grok: bool,
     pub exited: bool,
     pub shared: bool,
     pub switch_on_retry: bool,
@@ -73,6 +74,17 @@ impl Source for Mixed {
             anyhow::bail!("missing Claude")
         }
         Fixture { tmux: true }.agents()
+    }
+    fn grok(&self) -> anyhow::Result<Vec<live::LiveSession>> {
+        if !self.include_grok {
+            return Ok(vec![]);
+        }
+        let mut rows = self.codex()?;
+        for row in &mut rows {
+            row.key.provider = live::Provider::Grok;
+            row.name = "grok-session".into();
+        }
+        Ok(rows)
     }
     fn codex(&self) -> anyhow::Result<Vec<live::LiveSession>> {
         self.scans.set(self.scans.get() + 1);

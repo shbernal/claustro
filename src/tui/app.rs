@@ -62,7 +62,7 @@ pub enum Action {
         name: String,
         cwd: PathBuf,
     },
-    StopCodex {
+    StopWriter {
         key: Key,
         pid: u32,
         start_ticks: u64,
@@ -455,7 +455,7 @@ impl App {
             Confirmed::Act(action) => Effect::Act(action),
             Confirmed::Park(action) => {
                 let (key, pid) = match &action {
-                    Action::StopCodex { key, pid, .. }
+                    Action::StopWriter { key, pid, .. }
                     | Action::Kill { key, pid, .. }
                     | Action::KillWithPane { key, pid, .. } => (key, pid),
                     _ => return Effect::None,
@@ -542,9 +542,9 @@ impl App {
                         name: entry.name.clone(),
                         cwd: entry.cwd.clone(),
                     }),
-                    State::Parked if entry.key.provider == crate::live::Provider::Codex => {
+                    State::Parked if entry.key.provider != crate::live::Provider::Claude => {
                         self.notice = Some(Notice::error(format!(
-                            "Restore {} before resuming Codex",
+                            "Restore {} before resuming",
                             entry.cwd.display()
                         )));
                         Effect::None
@@ -662,7 +662,7 @@ impl App {
             .failures
             .iter()
             .any(|(p, _)| *p == session.key.provider)
-            || (session.key.provider == crate::live::Provider::Codex
+            || (session.key.provider != crate::live::Provider::Claude
                 && !session.writer.is_some_and(|w| w.exclusive))
         {
             self.notice = Some(Notice::error(
@@ -711,12 +711,14 @@ impl App {
             ),
         };
         let action = match (session.key.provider, session.writer) {
-            (crate::live::Provider::Codex, Some(writer)) => Action::StopCodex {
-                key: session.key.clone(),
-                pid: session.pid,
-                start_ticks: writer.start_ticks,
-                pane: session.pane.filter(|p| with_pane && p.closable()),
-            },
+            (crate::live::Provider::Codex | crate::live::Provider::Grok, Some(writer)) => {
+                Action::StopWriter {
+                    key: session.key.clone(),
+                    pid: session.pid,
+                    start_ticks: writer.start_ticks,
+                    pane: session.pane.filter(|p| with_pane && p.closable()),
+                }
+            }
             _ => action,
         };
         let (message, then) = if park {
